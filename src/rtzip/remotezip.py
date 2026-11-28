@@ -115,7 +115,7 @@ class FileInfo:
     :ivar extract_version: 解压所需的最低 ZIP 版本。
     :ivar header_offset: 本地文件头偏移量。
     :ivar flags: 通用目的标志位。
-    :ivar _entry: 对应的原始中央目录条目。
+    :ivar raw_entry: 对应的原始中央目录条目。
     :ivar _parsed_extra: 惰性解析后的扩展字段缓存。
     """
 
@@ -140,7 +140,7 @@ class FileInfo:
 
     flags: int
 
-    _entry: CDEntry
+    raw_entry: CDEntry
     _parsed_extra: dict[int, bytes] | None = None
 
     @property
@@ -158,6 +158,10 @@ class FileInfo:
     def is_dir(self):
         """文件名是否以 ``/`` 结尾，表示目录条目。"""
         return self.filename.endswith(b'/')
+
+    @property
+    def os_external_attrs(self) -> _structs.OSExternalAttrs:
+        return self.raw_entry.os_external_attrs
 
     @classmethod
     def from_entry(
@@ -200,7 +204,7 @@ class FileInfo:
 
             flags=e.flags,
 
-            _entry=e, _parsed_extra=e.extra_fields if parse_extra else None
+            raw_entry=e, _parsed_extra=e.extra_fields if parse_extra else None
         )
 
 
@@ -398,7 +402,7 @@ class RemoteZip:
 
         ctx = (self.context | context) if context else self.context
         info = self.info(filename)
-        entry = info._entry
+        entry = info.raw_entry
         header, data_after = await self._low.parse_header_at(info.header_offset)
         header.fix_data_descriptor(entry)
 
@@ -544,7 +548,7 @@ class RemoteZip:
         :param filename: 文件名。
         :return: ``(起始偏移量, 长度)``。
         """
-        entry = self.info(filename)._entry
+        entry = self.info(filename).raw_entry
         if entry is None:
             raise ValueError(f"Bad entry object for {filename!r}")
 
@@ -567,7 +571,7 @@ class RemoteZip:
         header = await self.header(filename)
 
         if context.read_validate_header_and_entry:
-            check_header_and_entry(header, info._entry)
+            check_header_and_entry(header, info.raw_entry)
 
         return info.header_offset + header.total_size, info.compress_size
 
@@ -612,9 +616,9 @@ class RemoteZip:
         header, _ = await self._low.parse_header_at(info.header_offset)
 
         if ctx.read_validate_header_and_entry:
-            check_header_and_entry(header, info._entry)
+            check_header_and_entry(header, info.raw_entry)
 
-        handler = match_handler_for(entry=info._entry, header=header, ctx=ctx)
+        handler = match_handler_for(entry=info.raw_entry, header=header, ctx=ctx)
 
         return info.header_offset + header.total_size, header.compress_size, handler
 
