@@ -66,6 +66,7 @@ def match_handler_for(entry: CDEntry, header: LocalFileHeader, ctx: Context):
     :return: 接收异步字节流并返回异步生成器的可调用对象。
     :raises UnsupportedAlgorithmError: 压缩算法没有注册处理器。
     """
+
     def handler(stream: BinaryStream):
         """把处理器应用到给定数据流。
 
@@ -105,7 +106,7 @@ class FileInfo:
     :ivar file_size: 解压后大小。
     :ivar compress_size: 压缩后大小。
     :ivar algorithm: 压缩算法编号。
-    :ivar volumn: 条目所在的分卷编号（字段名保留历史拼写）。
+    :ivar volume: 条目所在的分卷编号（字段名保留历史拼写）。
     :ivar crc: CRC32 校验值。
     :ivar internal_attrs: 内部文件属性。
     :ivar external_attrs: 外部文件属性。
@@ -125,7 +126,7 @@ class FileInfo:
 
     # last_modified: datetime.datetime
 
-    volumn: int
+    volume: int
     crc: int
 
     internal_attrs: int
@@ -160,10 +161,10 @@ class FileInfo:
 
     @classmethod
     def from_entry(
-        cls,
-        e: CDEntry, *,
-        parse_extra: bool = False,
-        normpath: bool = True
+            cls,
+            e: CDEntry, *,
+            parse_extra: bool = False,
+            normpath: bool = True
     ) -> 'FileInfo':
         """从中央目录条目创建 :class:`FileInfo`。
 
@@ -175,7 +176,7 @@ class FileInfo:
         """
         filename = _normpath(
             e.filename, is_dir=e.is_folder
-            ) if normpath else e.filename
+        ) if normpath else e.filename
         return cls(
             filename=filename,
             file_size=e.original_size,
@@ -184,7 +185,7 @@ class FileInfo:
 
             # last_modified=e.last_modified_datetime,
 
-            volumn=e.disk_id,
+            volume=e.disk_id,
             crc=e.crc32,
 
             internal_attrs=e.internal_file_attrs,
@@ -338,8 +339,15 @@ class RemoteZip:
 
         :return: ``None``。
         """
-        self._raw_eocd = eocd = await self._low.scan_eocd()
-        self._raw_cd = await self._low.list_central_directory_in(eocd.cd_offset, eocd.cd_size)
+        ctx = self.context
+        self._raw_eocd = eocd = await self._low.scan_eocd(
+            initial_chunk_size=ctx.eocd_scan_initial_chunk_size,
+            max_retry=ctx.eocd_scan_max_retry,
+            retry_factor=ctx.eocd_scan_retry_factor,
+        )
+        self._raw_cd = await self._low.list_central_directory_in(
+            eocd.cd_offset, eocd.cd_size
+        )
         await self.setup_source()
 
     async def close_source(self):
@@ -378,7 +386,7 @@ class RemoteZip:
         await self.init()
         return self
 
-    async def stream(self, filename: bytes, context: Context | None = None):
+    async def stream(self, filename: bytes, context: Context | None = None) -> BinaryStream:
         """流式读取并解压一个文件。
 
         不会把完整文件加载进内存；每个分块由数据源和解压器决定大小。
@@ -387,11 +395,38 @@ class RemoteZip:
         :param context: 本次读取的上下文；会覆盖实例级上下文中的显式设置。
         :return: 产生解压后数据块的异步生成器。
         """
-        start, length, handler = await self.range_and_handler(filename, context)
 
-        gen = handler(self._low.source.read_range_stream(start, length))
+        ctx = (self.context | context) if context else self.context
+        info = self.info(filename)
+        entry = info._entry
+        header, data_after = await self._low.parse_header_at(info.header_offset)
+        header.fix_data_descriptor(entry)
 
-        async for i in gen:
+        if ctx.read_validate_header_and_entry:
+            check_header_and_entry(header, entry)
+
+        if len(data_after) >= header.compress_size:
+            raw_stream = _yield_single(data_after[:header.compress_size])
+
+        else:
+            start, length = info.header_offset + header.total_size, header.compress_size
+            raw_stream = self._low.source.read_range_stream(start, length)
+
+        if max_size := ctx.read_size_max:
+            from .safety_wrappers import guard_max_size
+            raw_stream = guard_max_size(raw_stream, max_size)
+
+        elif max_overflow := ctx.read_size_max_overflow:
+            from .safety_wrappers import guard_overflow_size
+            raw_stream = guard_overflow_size(raw_stream, header.compress_size, max_overflow)
+
+        elif max_overflow_percent := ctx.read_size_max_overflow_percent:
+            from .safety_wrappers import guard_overflow_size_percent
+            raw_stream = guard_overflow_size_percent(raw_stream, header.compress_size, max_overflow_percent)
+
+        handler = match_handler_for(entry, header, ctx)
+
+        async for i in handler(raw_stream):
             yield i
 
     async def read(self, filename: bytes, context: Context | None = None) -> bytearray | memoryview | bytes:
@@ -406,31 +441,11 @@ class RemoteZip:
         :return: 文件内容；实际类型为 ``bytearray``。
         """
 
-        context = (self.context | context) if context else self.context
-
-        info = self.info(filename)
-        entry = info._entry
-
-        header, data_after = await self._low.parse_header_at(info.header_offset)
-
-        header.fix_data_descriptor(entry)  # 如果有数据描述符，则修复 header 中的大小信息
-
-        if context.read_validate_header_and_entry:
-            check_header_and_entry(header, entry)
-
-        # print(entry, header, len(data_after))
-
-        if len(data_after) >= header.compress_size:
-            raw_stream = _yield_single(data_after[:header.compress_size])
-
-        else:
-            start, length = info.header_offset + header.total_size, header.compress_size
-            raw_stream = self._low.source.read_range_stream(start, length)
-
-        handler = match_handler_for(entry, header, context)
+        stream = self.stream(filename, context)
         buf = bytearray()
-        async for i in handler(raw_stream):
-            buf.extend(i)
+        async for data in stream:
+            buf.extend(data)
+
         return buf
 
     def listdir(self, path: bytes) -> list[bytes]:
@@ -588,11 +603,6 @@ class RemoteZip:
         :raises UnsupportedAlgorithmError: 压缩算法或 AES 处理器未注册。
         :raises BadZipError: 启用交叉校验且头部与中央目录不一致。
         """
-        # entry = self.info(filename)._entry
-        #
-        # if entry is None:
-        #     raise ValueError(f"Bad entry object for {filename!r}")
-
         ctx = self.context if context is None else (self.context | context)
         info = self.info(filename)
 

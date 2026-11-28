@@ -35,13 +35,13 @@ uv add rtzip
 
 核心包没有强制运行时依赖。按需安装可选组件：
 
-| 功能 | 依赖 |
-| --- | --- |
-| PPMd 解压 | `pyppmd` |
-| WinZip AES + PyCryptodome | `pycryptodome` |
-| WinZip AES + tgcrypto | `tgcrypto-c-lectr` |
-| WinZip AES + cryptography（已弃用） | `cryptography` |
-| HTTP 数据源示例 | 任意异步 HTTP 客户端，例如 `httpx`、`niquests` |
+| 功能                                | 依赖                                           |
+|-------------------------------------|------------------------------------------------|
+| PPMd 解压                           | `pyppmd`                                       |
+| WinZip AES + PyCryptodome           | `pycryptodome`                                 |
+| WinZip AES + tgcrypto               | `tgcrypto-c-lectr`                             |
+| WinZip AES + cryptography（已弃用） | `cryptography`                                 |
+| HTTP 数据源示例                     | 任意异步 HTTP 客户端，例如 `httpx`、`niquests` |
 
 ## 快速开始
 
@@ -143,9 +143,7 @@ async with RemoteZip(HTTPRangeSource("https://example.com/archive.zip")) as rz:
 ```
 
 > [!WARNING]
-> `rtzip` 默认信任数据源返回的长度和内容。`read_range` 与
-> `read_range_stream` 必须返回恰好请求的字节数；长度不足应在数据源内部
-> 立即抛错，否则 ZIP 结构解析可能失败或得到错误结果。
+> `rtzip` 默认信任数据源返回的长度和内容。一般来说，数据源应尽可能返回所需长度的数据，除非已经读到数据末尾
 
 ## 数据源协议
 
@@ -157,16 +155,20 @@ from typing import AsyncGenerator, Protocol
 
 class DataSource(Protocol):
     async def read_range(self, offset, length, /) -> bytes | bytearray | memoryview: ...
+
     def read_range_stream(self, offset, length, /) -> AsyncGenerator[bytes, None]: ...
+
     async def get_total_size(self) -> int: ...
+
     async def setup(self): ...
+
     async def close(self): ...
 ```
 
 约定：
 
 - 偏移量从 0 开始，区间语义为 `[offset, offset + length)`，任何需要返回数据的
-方法应尽可能返回所需的数据，除非已经没有更多数据了。
+  方法应尽可能返回所需的数据，除非已经没有更多数据了。
 - `read_range_stream` **不是** `async def`，它同步返回一个异步生成器；调用
   时不要 `await` 方法本身。
 - `get_total_size` 必须返回完整数据源大小，用于从尾部扫描 EOCD。
@@ -183,10 +185,10 @@ class DataSource(Protocol):
 ### 初始化与生命周期
 
 ```python
-rz = RemoteZip(source)               # 仅构造，不读取数据
-await rz.init()                      # 读取 EOCD + 中央目录，并调用 source.setup()
+rz = RemoteZip(source)  # 仅构造，不读取数据
+await rz.init()  # 读取 EOCD + 中央目录，并调用 source.setup()
 
-rz = await RemoteZip.open(source)    # 构造 + init
+rz = await RemoteZip.open(source)  # 构造 + init
 
 async with RemoteZip(source) as rz:  # 进入时 init，退出时 close
     ...
@@ -196,16 +198,16 @@ async with RemoteZip(source) as rz:  # 进入时 init，退出时 close
 
 ### 元数据
 
-| 成员 | 说明 |
-| --- | --- |
-| `rz.eocd` | `EOCD` 或 `Zip64EOCD`；未初始化时抛 `ValueError` |
-| `rz.namelist` | 规范化文件名列表（属性，不是方法） |
-| `rz.infolist` | `FileInfo` 列表 |
-| `rz.infomapping` | `bytes -> FileInfo` 映射 |
-| `rz.total_files` | 条目总数 |
-| `rz.compute_total_size()` | 所有条目解压后大小之和 |
-| `rz.lowlevel` | 底层 `LowLevelRemoteZip` |
-| `rz.source` | 当前数据源 |
+| 成员                      | 说明                                             |
+|---------------------------|--------------------------------------------------|
+| `rz.eocd`                 | `EOCD` 或 `Zip64EOCD`；未初始化时抛 `ValueError` |
+| `rz.namelist`             | 规范化文件名列表（属性，不是方法）               |
+| `rz.infolist`             | `FileInfo` 列表                                  |
+| `rz.infomapping`          | `bytes -> FileInfo` 映射                         |
+| `rz.total_files`          | 条目总数                                         |
+| `rz.compute_total_size()` | 所有条目解压后大小之和                           |
+| `rz.lowlevel`             | 底层 `LowLevelRemoteZip`                         |
+| `rz.source`               | 当前数据源                                       |
 
 ```python
 print(rz.namelist)
@@ -224,17 +226,17 @@ print(entry.extra_fields)
 - `crc`、`flags`、`header_offset`
 - `internal_attrs`、`external_attrs`、`original_extra`
 - `create_version`、`extract_version`
-- `volumn`（分卷编号，保留历史拼写）
+- `volume`（分卷编号，保留历史拼写）
 - `extra_fields`（惰性解析的扩展字段）
 - `is_dir`（文件名是否以 `/` 结尾）
 
 ### 路径查询
 
 ```python
-rz.exists(b"docs/readme.txt")       # 精确存在性
-rz.is_dir(b"docs")                 # 是否存在以 / 结尾的目录条目
-rz.listdir(b"docs")                # 前缀匹配，包含子目录内容
-rz.listdir_info(b"docs")           # 同上，返回 FileInfo
+rz.exists(b"docs/readme.txt")  # 精确存在性
+rz.is_dir(b"docs")  # 是否存在以 / 结尾的目录条目
+rz.listdir(b"docs")  # 前缀匹配，包含子目录内容
+rz.listdir_info(b"docs")  # 同上，返回 FileInfo
 
 for name in rz.rglob(b"*.py"):
     print(name)
@@ -293,11 +295,17 @@ data = await rz.read(b"secret.txt", Context(pwd=b"another-password"))
 
 当前可用的公开字段：
 
-| 字段 | 默认值 | 说明 |
-| --- | --- | --- |
-| `pwd` | `None` | 解密密码，必须是 `bytes` |
-| `read_validate_header_and_entry` | `False` | 是否交叉校验本地文件头与中央目录 |
-| `extras` | `{}` | 未声明的扩展配置，详见下文 |
+| 字段                             | 默认值  | 说明                                      |
+|----------------------------------|---------|-------------------------------------------|
+| `pwd`                            | `None`  | 解密密码，必须是 `bytes`                  |
+| `eocd_scan_initial_chunk_size`   | `256`   | 扫描`EOCD`记录时使用的初始分块大小        |
+| `eocd_scan_max_retry`            | `4`     | 扫描时最大尝试次数                        |
+| `eocd_scan_retry_factor`           | `1`       | 一次扫描失败之后重设分块大小乘以的系数    |
+| `read_validate_header_and_entry` | `False` | 是否交叉校验本地文件头与中央目录          |
+| `read_size_max`                  | `None`  | 限制解压后数据的最大大小（防止 Zip Bomp） |
+| `read_size_max_overflow`         | `None`  | 限制解压后数据超出声明大小                |
+| `read_size_max_overflow_percent` | `None`  | 限制解压后数据超出声明大小的百分比        |
+| `extras`                         | `{}`    | 未声明的扩展配置，详见下文                |
 
 <!--
 以下上下文选项已在 Context 中定义，但尚未接入高层读取流程，暂不在 README 中公开。
@@ -328,7 +336,7 @@ assert merged.read_validate_header_and_entry is True
 
 ```python
 ctx = Context()
-ctx.retries = 3          # 等价于 ctx.extras["retries"] = 3
+ctx.retries = 3  # 等价于 ctx.extras["retries"] = 3
 assert ctx.retries == 3
 ```
 
@@ -418,14 +426,14 @@ install()  # 注册算法 99 处理器；不会覆盖已有的 PBKDF2/AES 实现
 
 内置支持：
 
-| 编号 | 算法 | 说明 |
-| --- | --- | --- |
-| `0` | store | 不压缩 |
-| `8` | deflate | 标准 ZIP deflate |
-| `12` | bzip2 | 依赖标准库 `bz2` |
-| `14` | LZMA | 解析 ZIP 的 LZMA 头 |
-| `98` | PPMd | 需要 `pyppmd`，默认延迟启用 |
-| `93` | Zstandard | 仅 Python 3.14+，实验性 |
+| 编号 | 算法      | 说明                        |
+|------|-----------|-----------------------------|
+| `0`  | store     | 不压缩                      |
+| `8`  | deflate   | 标准 ZIP deflate            |
+| `12` | bzip2     | 依赖标准库 `bz2`            |
+| `14` | LZMA      | 解析 ZIP 的 LZMA 头         |
+| `98` | PPMd      | 需要 `pyppmd`，默认延迟启用 |
+| `93` | Zstandard | 仅 Python 3.14+，实验性     |
 
 启用 PPMd：
 
@@ -497,28 +505,28 @@ header, data_after = await low.parse_header_at(entries[0].local_header_offset)
 
 主要方法：
 
-| 方法 | 说明 |
-| --- | --- |
-| `parse_eocd_at(offset)` | 解析指定偏移量处的传统 EOCD |
-| `scan_eocd(...)` | 从尾部扫描 EOCD，并按需解析 ZIP64 |
-| `parse_central_directory_in(offset, size)` | 异步生成中央目录条目 |
-| `list_central_directory_in(offset, size)` | 返回中央目录条目列表 |
-| `parse_header_at(offset)` | 返回 `(LocalFileHeader, 头部后的数据)` |
+| 方法                                       | 说明                                   |
+|--------------------------------------------|----------------------------------------|
+| `parse_eocd_at(offset)`                    | 解析指定偏移量处的传统 EOCD            |
+| `scan_eocd(...)`                           | 从尾部扫描 EOCD，并按需解析 ZIP64      |
+| `parse_central_directory_in(offset, size)` | 异步生成中央目录条目                   |
+| `list_central_directory_in(offset, size)`  | 返回中央目录条目列表                   |
+| `parse_header_at(offset)`                  | 返回 `(LocalFileHeader, 头部后的数据)` |
 
 ## 错误处理
 
 所有库内异常都继承自 `RtZipError`：
 
-| 异常 | 含义 |
-| --- | --- |
-| `UnsupportedAlgorithmError` | 压缩算法没有注册处理器 |
-| `WrongPasswordError` | 缺少密码或密码错误 |
-| `BadZipError` | ZIP 结构不合法或字段矛盾 |
-| `WinzipAESError` | WinZip AES 错误基类 |
-| `BadWinzipAESData` | AES 数据布局或长度不合法 |
-| `HMACError` | AES 数据 HMAC 校验失败 |
-| `NotEnoughDataError` | 数据源返回的数据不足 |
-| `InvalidOffsetError` | 偏移量/长度超出可用范围（保留） |
+| 异常                        | 含义                            |
+|-----------------------------|---------------------------------|
+| `UnsupportedAlgorithmError` | 压缩算法没有注册处理器          |
+| `WrongPasswordError`        | 缺少密码或密码错误              |
+| `BadZipError`               | ZIP 结构不合法或字段矛盾        |
+| `WinzipAESError`            | WinZip AES 错误基类             |
+| `BadWinzipAESData`          | AES 数据布局或长度不合法        |
+| `HMACError`                 | AES 数据 HMAC 校验失败          |
+| `NotEnoughDataError`        | 数据源返回的数据不足            |
+| `InvalidOffsetError`        | 偏移量/长度超出可用范围（保留） |
 
 ```python
 from rtzip import RtZipError, WrongPasswordError

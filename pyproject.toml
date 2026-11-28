@@ -22,11 +22,11 @@ dev = [
     "pytest>=9.2.0",
     "pyzipper>=0.4.0",
     "rich>=15.0.0",
-    "tgcrypto-c-lectr==1.3.2",
+    "tgcrypto-c-lectr",
 ]
 
 tgcrypto-c-lectr = [
-    "tgcrypto-c-lectr==1.3.2"
+    "tgcrypto-c-lectr"
 ]
 
 pycryptodome = [

@@ -19,6 +19,7 @@
 from .algorithm_register import algorithm_handler, get_algorithm_handler
 from .errors import *
 from .structs import EOCD, Zip64EOCD, CDEntry, LocalFileHeader
+from .lowlevel_remotezip import LowLevelRemoteZip
 from .remotezip import RemoteZip
 from .protocols import DataSource
 
