@@ -220,15 +220,24 @@ print(entry.is_dir)
 print(entry.extra_fields)
 ```
 
-`FileInfo` 是冻结的数据类，主要字段：
+`FileInfo` 是冻结的数据类，各字段含义如下：
 
-- `filename`、`file_size`、`compress_size`、`algorithm`
-- `crc`、`flags`、`header_offset`
-- `internal_attrs`、`external_attrs`、`original_extra`
-- `create_version`、`extract_version`
-- `volume`（分卷编号，保留历史拼写）
-- `extra_fields`（惰性解析的扩展字段）
-- `is_dir`（文件名是否以 `/` 结尾）
+- `filename`: 规范化之后的文件名
+- `file_size`: 解压后的文件大小
+- `compress_size`: 压缩后大小
+- `algorithm`: 压缩算法编号
+- `last_modified`: 文件的最后修改日期，精确到 2s
+- `volume`: 条目所在的分卷编号
+- `crc`: CRC 校验值
+- `internal_attrs`: 内部文件属性
+- `external_attrs`: 外部文件属性
+- `original_extra`: 原始拓展字段字节串
+- `create_system`: 创建者使用的操作系统
+- `create_version`: 创建者使用的 ZIP 版本
+- `extract_version`: 解压所需的最低 ZIP 版本
+- `header_offset`: 本地文件头偏移量
+- `flags`: 通用目的标志位
+- `raw_entry`: 对应的原始中央目录条目
 
 ### 路径查询
 
