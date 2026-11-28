@@ -1,3 +1,10 @@
+"""低层 ZIP 结构读取接口。
+
+:class:`LowLevelRemoteZip` 只负责从数据源读取并解析 EOCD、中央目录和本地
+文件头，不做路径规范化、不维护文件名映射，也不处理解密/解压。需要这些
+能力时请使用 :class:`rtzip.RemoteZip`，或通过其 ``lowlevel`` 属性访问本类。
+"""
+
 from .const import *
 from .errors import BadZipError
 from .protocols import DataSource
@@ -6,18 +13,46 @@ from .structs import *
 
 
 class LowLevelRemoteZip:
+    """直接操作原始 ZIP 结构的异步读取器。
+
+    所有方法都直接访问 :attr:`source`，不缓存解析结果；重复调用会重复读取
+    数据源。该类的实例通常由 :class:`rtzip.RemoteZip` 创建并持有。
+    """
+
     async def _read_range(self, offset, length):
+        """从数据源读取精确区间。
+
+        :param offset: 起始偏移量。
+        :param length: 读取长度。
+        :return: 数据源返回的二进制数据。
+        """
         return await self.source.read_range(offset, length)
 
     def _read_range_stream(self, offset, length):
+        """获取数据源的区间流。
+
+        :param offset: 起始偏移量。
+        :param length: 读取长度。
+        :return: 异步生成器。
+        """
         return self.source.read_range_stream(offset, length)
 
     __slots__ = ['source']
 
     def __init__(self, source: DataSource):
+        """保存数据源引用。
+
+        :param source: 符合 :class:`rtzip.DataSource` 协议的数据源。
+        """
         self.source = source
 
     async def parse_eocd_at(self, offset: int):
+        """解析位于指定偏移量的传统 EOCD。
+
+        :param offset: EOCD 签名所在的偏移量。
+        :return: :class:`rtzip.EOCD` 对象。
+        :raises BadZipError: 签名不匹配。
+        """
         data = await self._read_range(offset, 34)
         if data[:4] != EOCD_SIGNATURE:
             raise BadZipError("Wrong EOCD signature")
@@ -28,11 +63,18 @@ class LowLevelRemoteZip:
     async def scan_eocd(
             self, initial_chunk_size: int = 256, max_retry: int = -1, retry_factor: int | float = 1
     ) -> EOCD | Zip64EOCD:
-        """
-        获取 zip 文件的元信息（EOCD）
+        """从文件尾部向前扫描 EOCD，并按需解析 ZIP64 结构。
 
-        :return: 一个 ``EOCD`` 或者 ``Zip64EOCD`` 对象（如果这个 zip 文件启用了 zip64 扩展）
+        扫描从数据源末尾开始，每次读取一个分块并查找 EOCD 签名。找到后会
+        检查关键字段是否为 ZIP64 哨兵值；如果是，则继续读取 ZIP64 EOCD
+        Locator 和 ZIP64 EOCD。
 
+        :param initial_chunk_size: 首次读取的分块大小。
+        :param max_retry: 最大尝试次数；``-1`` 表示不限制。
+        :param retry_factor: 每次失败后分块大小的增长系数。
+        :return: :class:`rtzip.EOCD` 或 :class:`rtzip.Zip64EOCD`。
+        :raises BadZipError: EOCD、ZIP64 Locator 或 ZIP64 EOCD 签名错误。
+        :raises RuntimeError: 达到最大重试次数仍未找到 EOCD，或数据源为空。
         """
 
         chunk_size = initial_chunk_size
@@ -121,6 +163,17 @@ class LowLevelRemoteZip:
             raise RuntimeError(f"Failed to find a EOCD after {cnt} retries")
 
     async def parse_central_directory_in(self, offset: int, size: int, fix_zip64: bool = True):
+        """流式解析指定区间内的中央目录条目。
+
+        该异步生成器逐个产出 :class:`rtzip.CDEntry`。遇到正常结束（不足
+        46 字节的固定头）时结束迭代。
+
+        :param offset: 中央目录起始偏移量。
+        :param size: 中央目录字节数。
+        :param fix_zip64: 是否对每个条目应用 ZIP64 扩展修复。
+        :return: :class:`rtzip.CDEntry` 的异步生成器。
+        :raises BadZipError: 中央目录条目签名错误。
+        """
         io = StreamIO(self._read_range_stream(offset, size))
 
         while True:
@@ -146,10 +199,12 @@ class LowLevelRemoteZip:
                 break
 
     async def list_central_directory_in(self, offset: int, size: int) -> list[CDEntry]:
-        """
-        从远程 zip 的中央目录流式获取文件列表
-        """
+        """读取指定区间内的全部中央目录条目。
 
+        :param offset: 中央目录起始偏移量。
+        :param size: 中央目录字节数。
+        :return: :class:`rtzip.CDEntry` 列表。
+        """
         files = [
             i async for i in self.parse_central_directory_in(offset, size)]
 
@@ -157,8 +212,16 @@ class LowLevelRemoteZip:
 
     async def parse_header_at(self, offset: int, fix_zip64: bool = True) -> \
             tuple[LocalFileHeader, bytes | memoryview | bytearray]:
-        """
-        获取位于 offset 的本地文件头
+        """解析位于指定偏移量的本地文件头。
+
+        为了减少请求次数，读取时会预留 64 字节的变长字段；如果头部实际更长，
+        会再次读取缺失部分。
+
+        :param offset: 本地文件头签名所在的偏移量。
+        :param fix_zip64: 是否应用 ZIP64 扩展修复。
+        :return: ``(LocalFileHeader, 头部之后的数据)``；第二项可能包含文件内容
+            的开头部分，长度取决于本次读取范围。
+        :raises BadZipError: 本地文件头签名错误。
         """
 
         buffer = await self._read_range(offset, 94)  # 30 + 64: 预留64字节的变长字段

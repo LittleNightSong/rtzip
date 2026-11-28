@@ -61,7 +61,10 @@ def sevenzip_new(
 
 def generate_common_zips():
     algorithms = ['Store', 'Deflate', 'BZip2', 'LZMA', 'PPmd']
-    sources = ['random.bin', 'zero.bin', 'plain.txt']
+    sources = [
+        'random.bin', 'zero.bin', 'plain.txt', 
+        'random4k.bin', 'plain4k.txt', 'zero4k.bin'
+    ]
 
     for source in sources:
         for algo in algorithms:

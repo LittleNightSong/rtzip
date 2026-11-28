@@ -1,8 +1,25 @@
+"""WinZip AES（AE-1/AE-2）解密支持。
+
+WinZip AES 条目在 ZIP 中的压缩算法编号为 ``99``，真正的压缩算法、AES
+强度等信息保存在扩展字段 ``0x9901`` 中。一个 AES 条目的数据布局为：
+
+``salt | password-verifier(2) | AES-CTR(ciphertext) | HMAC-SHA1(mac)``
+
+本模块使用 PBKDF2-HMAC-SHA1（1000 次迭代）派生加密密钥、认证密钥和 2 字节
+校验值，校验密码后解密，并用 HMAC 校验密文完整性，最后把明文交给内部压缩
+算法处理器。
+
+密码学原语不由本模块直接实现，使用前必须通过
+:func:`pbkdf2_hmac_implement` 和 :func:`aes_cipher_implement` 注册实现，
+或调用 :func:`install` 一次性注册。现成的后端位于
+:mod:`rtzip.wzaes_backends`。
+"""
+
 import dataclasses
 import hashlib
 import hmac
 import struct
-from typing import Protocol, Annotated
+from typing import Protocol, Annotated, runtime_checkable
 
 from . import BadWinzipAESData, HMACError
 from .algorithm_register import algorithm_handler, is_algorithm_handler_available, get_algorithm_handler
@@ -11,165 +28,192 @@ from .stream_io import StreamIO
 
 
 AES_KEY_LEN_MAP = (None, 16, 24, 32)
+"""AES 强度（1/2/3）对应的密钥长度（字节）。"""
+
 AES_SALT_LEN_MAP = (None, 8, 12, 16)
+"""AES 强度（1/2/3）对应的盐长度（字节）。"""
 
 
 @dataclasses.dataclass(slots=True)
 class AESExtraData:
+    """WinZip AES 扩展字段（ID ``0x9901``）的结构。
+
+    :ivar vendor_version: WinZip AES 版本字段（通常为 AE-1 或 AE-2）。
+    :ivar vendor_id: 厂商标识，规范值为 ``AE``。
+    :ivar strength: AES 强度：1=128 位、2=192 位、3=256 位。
+    :ivar compression: 实际压缩算法编号。
+    :ivar mac_length: 认证码长度；默认 10 字节。
+    """
     __STRUCT__ = struct.Struct("<HHBH")
 
     vendor_version: int
-    vendor_id: int  # 2 = AE-1, 3 = AE-2
+    vendor_id: int  # 规范值为 0x4541（"AE"）
     strength: int  # 1=128bits, 2=192bits, 3=256bits
     compression: int
     mac_length: int = 10  # only available on AE-2
 
     @property
     def key_length(self) -> int:
+        """AES 密钥长度（字节）。
+
+        :return: 16、24 或 32。
+        """
         return AES_KEY_LEN_MAP[self.strength]
 
     @property
     def salt_length(self) -> int:
+        """盐长度（字节）。
+
+        :return: 8、12 或 16。
+        """
         return AES_SALT_LEN_MAP[self.strength]
 
     @property
     def lengths_key_salt(self) -> tuple[int, int]:
+        """同时返回 ``(密钥长度, 盐长度)``。"""
         return self.key_length, self.salt_length
 
     @classmethod
     def unpack(cls, data):
+        """从扩展字段原始字节解析 AES 参数。
+
+        :param data: ``0x9901`` 扩展字段的数据部分。
+        :return: :class:`AESExtraData` 实例。
+        """
         return cls(*cls.__STRUCT__.unpack(data))
 
 
 # 这些方法要求用户在初始化的时候设置，否则无法解密
 
 _decrypt_helpers = {}
+"""已注册的密码学原语：``'pbkdf2-hmac'`` 和 ``'aes-cipher'``。"""
 
 
 class PBKDF2_HMAC_FunctionType(Protocol):
-    def __call__(self, pwd: bytes, length: int, salt: bytes, iterations: int) -> bytes:
-        """
-        PBKDF2-HMAC-SHA1 实现函数
+    """PBKDF2-HMAC-SHA1 函数协议。"""
 
-        :param pwd: 解密使用的密码
-        :param length: 派生密钥的总长度
-        :param salt: 密钥盐
-        :param iterations: 迭代次数
-        :return: 一个字节串，表示派生的密钥
+    def __call__(self, pwd: bytes, length: int, salt: bytes, iterations: int) -> bytes:
+        """派生密钥。
+
+        :param pwd: 用户密码。
+        :param length: 需要派生的密钥总长度。
+        :param salt: 盐值。
+        :param iterations: 迭代次数。
+        :return: 长度为 ``length`` 的派生密钥。
         """
         ...
-
-
-from typing import Protocol, runtime_checkable
 
 
 @runtime_checkable
 class AESDecryptor(Protocol):
-    """
-    AES 计数器模式 (CTR) 解密器协议。
+    """AES-CTR 解密器协议。
 
-    该协议定义了 WinZip AES 加密解密所需的核心接口，
-    任何实现了该协议的类型都可以用于 AES-CTR 模式解密。
+    WinZip AES 使用 128 位、从 1 开始的小端序计数器。实现方在内部维护
+    计数器状态，调用方只需要按顺序传入密文块。
     """
 
     @classmethod
     def get_cipher(cls, enc_key: bytes, /) -> 'AESDecryptor':
-        """
-        创建并返回一个 AES-CTR 模式解密器实例。
+        """创建 AES-CTR 解密器实例。
 
-        该方法是工厂方法，用于初始化解密器。实现类应确保
-        返回的实例处于可解密状态，并准备好处理数据。
-
-        :param enc_key: AES 加密密钥，长度必须为 16 (AES-128)、
-                        24 (AES-192) 或 32 (AES-256) 字节
-        :param iv: 初始化向量 (Initialization Vector)，固定 16 字节，
-                   作为 AES-CTR 模式的计数器初始值
-        :return: 初始化完成的 AESCipher 实例
-        :raises ValueError: 当 enc_key 或 iv 长度不符合要求时抛出
-
-        :example:
-            >>> cipher = AESDecryptor.get_cipher(
-            ...     enc_key=b'\\x00' * 32,
-            ...     iv=b'\\x00' * 16
-            ... )
+        :param enc_key: 16、24 或 32 字节的 AES 密钥。
+        :return: 处于可解密状态的实例。
+        :raises ValueError: 密钥长度不合法。
         """
         ...
 
     def update(self, encrypted_data: bytes, /) -> bytes:
-        """
-        解密一部分数据，返回解密后的明文数据。
+        """解密一段密文。
 
-        该方法可以多次调用，每次处理一个数据块。解密状态会
-        在调用之间保持，以支持流式解密。如果 encrypted_data
-        为空，返回空字节串。
+        可以在同一实例上多次调用，内部计数器会在调用之间保持连续。
 
-        :param encrypted_data: 需要解密的密文数据块，长度任意
-        :return: 解密后的明文数据块，长度与输入相同
-        :raises ValueError: 当解密器未正确初始化或处于无效状态时抛出
-
-        :example:
-            >>> cipher = AESDecryptor.get_cipher(enc_key, iv)
-            >>> plaintext1 = cipher.update(ciphertext[:1024])
-            >>> plaintext2 = cipher.update(ciphertext[1024:])
-            >>> plaintext = plaintext1 + plaintext2
+        :param encrypted_data: 任意长度的密文。
+        :return: 与输入等长的明文。
         """
         ...
 
     def finalize(self, /) -> bytes:
-        """
-        完成解密过程，返回剩余的明文数据并清理资源。
+        """完成解密并返回尾部明文。
 
-        该方法应在所有数据通过 update() 处理完毕后调用。它会
-        处理可能存在的剩余数据（对于 CTR 模式通常为空），
-        并执行必要的清理工作（如清除敏感数据）。调用后，解密器
-        实例应被视为不可用状态，不应再调用 update()。
+        调用后实例不应再被使用。
 
-        :return: 剩余的明文数据（对于 AES-CTR 通常为空字节串）
-        :raises ValueError: 当解密器处于无效状态或已被 finalize 时抛出
-
-        :example:
-            >>> cipher = AESDecryptor.get_cipher(enc_key, iv)
-            >>> plaintext = cipher.update(ciphertext)
-            >>> plaintext += cipher.finalize()
+        :return: 剩余明文；对于 CTR 模式通常为空。
         """
         ...
 
 
 def pbkdf2_hmac_implement[T: PBKDF2_HMAC_FunctionType](func: T) -> T:
-    """
-    注入 pbkdf2-hmac 的实现，库为了轻量，并没有选择依赖任何已有的加密库，而是将选择留给开发者
-    函数接受 2 个参数：
-        1. length: int 这个参数指定了派生密钥的总长度
-        2. salt: 密钥的 salt
+    """注册 PBKDF2-HMAC-SHA1 实现。
 
-    返回一个字节串，表示派生密钥的值
+    库本身不依赖任何密码学库，因此使用 WinZip AES 前必须注册一个实现。
+    注册后原样返回函数，可用作装饰器。
 
-    :param func:
-    :return:
+    :param func: 接收 ``(pwd, length, salt, iterations)`` 并返回派生密钥的函数。
+    :return: 传入的函数本身。
     """
     _decrypt_helpers['pbkdf2-hmac'] = func
     return func
 
 
 def aes_cipher_implement[T: type[AESDecryptor]](cls: T) -> T:
+    """注册 AES-CTR 解密器类。
+
+    该类需要实现 :class:`AESDecryptor` 协议。注册后原样返回类，可用作
+    装饰器。
+
+    :param cls: 解密器类。
+    :return: 传入的类本身。
+    """
     _decrypt_helpers['aes-cipher'] = cls
     return cls
 
 
 def call_pbkdf2_hmac(pwd: bytes, length: int, salt: bytes, iterations: int):
+    """调用已注册的 PBKDF2-HMAC 实现。
+
+    :param pwd: 用户密码。
+    :param length: 派生密钥长度。
+    :param salt: 盐值。
+    :param iterations: 迭代次数。
+    :return: 派生密钥。
+    :raises KeyError: 尚未注册 PBKDF2 实现。
+    """
     return _decrypt_helpers['pbkdf2-hmac'](pwd, length, salt, iterations)
 
 
 def get_cipher(enc_key: bytes) -> AESDecryptor:
+    """调用已注册的 AES 解密器工厂。
+
+    :param enc_key: AES 密钥。
+    :return: 新的解密器实例。
+    :raises KeyError: 尚未注册 AES 解密器。
+    """
     return _decrypt_helpers['aes-cipher'].get_cipher(enc_key)
 
 
 class CipherWrapper:
+    """把解密和 HMAC 更新组合成一个可调用对象。
+
+    :ivar _c: AES-CTR 解密器。
+    :ivar _h: 用于认证密文的 HMAC 对象。
+    """
+
     def __init__(self, chipher: AESDecryptor, hmac_obj: hmac.HMAC, /):
+        """保存解密器和 HMAC 对象。
+
+        :param chipher: AES 解密器。
+        :param hmac_obj: 已用认证密钥初始化的 HMAC 对象。
+        """
         self._c = chipher
         self._h = hmac_obj
 
     def __call__(self, data=None):
+        """更新 HMAC 并解密数据，或在无参数时结束解密。
+
+        :param data: 需要处理的密文；为 ``None`` 时调用解密器的
+            ``finalize()``。
+        :return: 解密后的明文。
+        """
         if data is not None:
             self._h.update(data)
             return self._c.update(data)
@@ -178,6 +222,17 @@ class CipherWrapper:
 
 
 def get_decrypt_info(pwd, key_len, salt, /):
+    """由密码、密钥长度和盐派生加密密钥、认证密钥和校验值。
+
+    WinZip AES 使用 PBKDF2-HMAC-SHA1，派生长度为
+    ``2 * key_len + 2``，其中前 ``key_len`` 字节为加密密钥，接着
+    ``key_len`` 字节为 HMAC 密钥，最后 2 字节为密码校验值。
+
+    :param pwd: 用户密码。
+    :param key_len: AES 密钥长度（16/24/32）。
+    :param salt: 盐值。
+    :return: ``(enc_key, hmac_key, checksum)``。
+    """
     key_material = call_pbkdf2_hmac(pwd, 2 * key_len + 2, salt, 1000)
     enc_key = key_material[:key_len]
     hmac_key = key_material[key_len:key_len * 2]
@@ -193,6 +248,22 @@ async def zip_aes_stream_decryptor(
         aes_extra,
         raw_aes_extra, pwd, /
 ):
+    """解密一个 WinZip AES 数据流并校验 HMAC。
+
+    输入 ``io`` 应定位在 AES 条目的内容开头（即盐值之前），并且只覆盖该
+    条目的 ``compressed_size`` 字节。函数先读取盐值和 2 字节校验值，验证
+    密码，再流式解密，最后比较 HMAC。
+
+    :param io: 包装了条目数据的 :class:`rtzip.stream_io.StreamIO`。
+    :param compressed_size: 中央目录记录的压缩后大小。
+    :param aes_extra: 已解析的 :class:`AESExtraData`。
+    :param raw_aes_extra: ``0x9901`` 扩展字段的原始字节。
+    :param pwd: 用户密码。
+    :return: 产生解压前明文数据块的异步生成器。
+    :raises BadWinzipAESData: 长度信息不合法或数据流末尾存在多余数据。
+    :raises WrongPasswordError: 未提供密码或密码校验失败。
+    :raises HMACError: 数据完整性校验失败。
+    """
     # print(aes_extra)
     # print(raw_aes_extra, len(raw_aes_extra), aes_extra.__cstruct__.size)
 
@@ -287,10 +358,29 @@ async def zip_aes_stream_decryptor(
 
 
 def _assert(conn, error_msg):
+    """在条件为假时抛出 :class:`ValueError`。
+
+    :param conn: 需要检查的值。
+    :param error_msg: 失败时的错误消息。
+    """
     if not conn:
         raise ValueError(error_msg)
 
 def zip_aes_wrapper(raw_data, entry, header, ctx, /):
+    """WinZip AES 条目的算法处理器。
+
+    该函数负责从本地文件头读取 AES 扩展字段，校验后端是否已注册，解密
+    AES 外层，然后调用内部压缩算法处理器。
+
+    :param raw_data: 加密的原始数据流。
+    :param entry: 中央目录条目。
+    :param header: 本地文件头（需包含 ``0x9901`` 扩展字段）。
+    :param ctx: 当前上下文，必须提供 ``pwd``。
+    :return: 解压后的异步数据流。
+    :raises WrongPasswordError: 未提供密码。
+    :raises ValueError: 尚未注册 PBKDF2 或 AES 实现。
+    :raises UnsupportedAlgorithmError: 内部压缩算法没有处理器。
+    """
     if ctx.pwd is None:
         raise WrongPasswordError(None)
 
@@ -321,10 +411,19 @@ def install(
         aes_cipher: type[AESDecryptor] | None = None, /,
         override: bool = False
 ):
+    """注册 WinZip AES 所需的密码学原语并启用算法 99。
+
+    传入 ``pbkdf2_hmac`` 或 ``aes_cipher`` 时，会先覆盖对应的已注册实现；
+    未传入的部分沿用之前通过装饰器注册的实现。随后在算法 99 尚未注册，或
+    ``override=True`` 时注册 :func:`zip_aes_wrapper`。
+
+    :param pbkdf2_hmac: PBKDF2-HMAC-SHA1 实现。
+    :param aes_cipher: AES-CTR 解密器类。
+    :param override: 是否覆盖已注册的算法 99 处理器。
+    """
     pbkdf2_hmac_implement(pbkdf2_hmac) if pbkdf2_hmac else None
     aes_cipher_implement(aes_cipher) if aes_cipher else None
     # algorithm_handler(0x0063)(zip_aes_wrapper) if not is_algorithm_handlier_available(0x0063) else None
 
     if not is_algorithm_handler_available(0x63) or override:
         algorithm_handler(0x63, override=True)(zip_aes_wrapper)
-

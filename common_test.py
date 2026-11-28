@@ -133,17 +133,16 @@ async def main():
 
     pwd = b'password'
 
-    root = Path(__file__).parent.parent
+    root = Path(__file__).parent
     samples = root / 'samples'
 
     # zipfile = samples / 'random.bin.zip'
-    zipfile = samples / 'random.bin-zip-norm-store.zip'
+    zipfile = samples / 'zero.bin-zip-norm-deflate.zip'
+    file = b"/zero.bin"
+    original_file = samples / 'zero.bin'
 
     source = LocalFileSourceSync(zipfile)
     rz = await RemoteZip.open(source, Context(pwd=pwd))
-
-    file = b"/random.bin"
-    original_file = samples / 'random.bin'
 
     comparing_pyzipper(zipfile, file.decode()[1:], original_file, pwd)
 

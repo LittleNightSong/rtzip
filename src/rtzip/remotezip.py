@@ -1,5 +1,11 @@
+"""高层远程 ZIP 访问接口。
+
+:class:`RemoteZip` 在 :class:`rtzip.LowLevelRemoteZip` 之上提供以规范化路径
+为入口的异步 API：初始化时一次性读取 EOCD 和中央目录，之后可以同步查询
+元数据，异步读取指定条目的内容。文件内容不会被缓存。
+"""
+
 import dataclasses
-import types
 from fnmatch import fnmatch
 from typing import AsyncGenerator, Callable, Generator
 
@@ -9,13 +15,30 @@ from .context import Context
 from .errors import UnsupportedAlgorithmError, BadZipError
 from .lowlevel_remotezip import LowLevelRemoteZip
 from .path_methods import normpath
+from .path_methods import normpath as _normpath
 from .protocols import DataSource
 from .structs import CDEntry, LocalFileHeader
 
-empty_context = Context()
+
+async def _yield_single(v):
+    """把单个值包装成只产生一个元素的异步生成器。
+
+    :param v: 需要产出的值。
+    :return: 异步生成器。
+    """
+    yield v
 
 
 def check_header_and_entry(header: LocalFileHeader, entry: CDEntry, /):
+    """交叉校验本地文件头与中央目录条目。
+
+    比较文件名、压缩后大小、解压后大小、CRC32 和压缩算法；任一不一致都会
+    抛出异常。该检查不比较加密标志、时间戳或扩展字段。
+
+    :param header: 已解析的本地文件头。
+    :param entry: 中央目录条目。
+    :raises BadZipError: 关键字段不一致。
+    """
     # 重点比对：文件名、各种大小、校验值
 
     cond = (
@@ -30,11 +53,71 @@ def check_header_and_entry(header: LocalFileHeader, entry: CDEntry, /):
         raise BadZipError('Validating local file header with central directory entry failed.')
 
 
-type BinaryStream = AsyncGenerator[bytes | bytearray | memoryview, None]
+def match_handler_for(entry: CDEntry, header: LocalFileHeader, ctx: Context):
+    """为指定条目构造“原始数据流 -> 解压数据流”的处理函数。
+
+    处理顺序为：先按需做 ZipCrypto 解密，再调用条目压缩算法对应的处理器。
+    WinZip AES 条目的算法编号为 99，其注册处理器会自行完成 AES 解密并继续
+    调用内部压缩算法。
+
+    :param entry: 中央目录条目。
+    :param header: 本地文件头。
+    :param ctx: 当前上下文，需包含解密密码（如适用）。
+    :return: 接收异步字节流并返回异步生成器的可调用对象。
+    :raises UnsupportedAlgorithmError: 压缩算法没有注册处理器。
+    """
+    def handler(stream: BinaryStream):
+        """把处理器应用到给定数据流。
+
+        :param stream: 原始（可能已加密）的字节流。
+        :return: 解压后的字节流。
+        """
+        if entry.is_encrypted and entry.algorithm != 99:
+            # Zip Crypto
+            from .zip_crypto import zipcrypto_wrapper
+            wrapper = zipcrypto_wrapper(stream, header.crc32, ctx.pwd)
+            return get_algorithm_handler(entry.algorithm)(wrapper, entry, header, ctx)
+
+        else:
+            wrapper = get_algorithm_handler(entry.algorithm)
+            # print(wrapper)
+            return wrapper(stream, entry, header, ctx)
+
+    return handler
+
+
+type BinaryData = bytes | bytearray | memoryview
+"""ZIP 读取流程中传递的二进制数据类型。"""
+
+type BinaryStream = AsyncGenerator[BinaryData, None]
+"""异步二进制数据流。"""
 
 
 @dataclasses.dataclass(slots=True, kw_only=True, frozen=True)
 class FileInfo:
+    """面向用户的不可变文件元数据快照。
+
+    由 :meth:`FileInfo.from_entry` 从 :class:`rtzip.CDEntry` 转换而来。
+    文件名默认会被 :func:`rtzip.path_methods.normpath` 规范化，因此与
+    ``infolist``/``infomapping`` 中的键一致。
+
+    :ivar filename: 规范化后的文件名（``bytes``）。
+    :ivar file_size: 解压后大小。
+    :ivar compress_size: 压缩后大小。
+    :ivar algorithm: 压缩算法编号。
+    :ivar volumn: 条目所在的分卷编号（字段名保留历史拼写）。
+    :ivar crc: CRC32 校验值。
+    :ivar internal_attrs: 内部文件属性。
+    :ivar external_attrs: 外部文件属性。
+    :ivar original_extra: 原始扩展字段。
+    :ivar create_version: 创建者版本字段。
+    :ivar extract_version: 解压所需的最低 ZIP 版本。
+    :ivar header_offset: 本地文件头偏移量。
+    :ivar flags: 通用目的标志位。
+    :ivar _entry: 对应的原始中央目录条目。
+    :ivar _parsed_extra: 惰性解析后的扩展字段缓存。
+    """
+
     filename: bytes
     file_size: int
     compress_size: int
@@ -61,15 +144,40 @@ class FileInfo:
 
     @property
     def extra_fields(self):
+        """惰性解析的扩展字段字典（``header_id -> raw_data``）。
+
+        :return: 扩展字段字典；首次访问后会缓存在对象上。
+        """
         if self._parsed_extra is None:
             object.__setattr__(self, '_parsed_extra', _structs.parse_extra_fields(self.original_extra))
 
         return self._parsed_extra
 
+    @property
+    def is_dir(self):
+        """文件名是否以 ``/`` 结尾，表示目录条目。"""
+        return self.filename.endswith(b'/')
+
     @classmethod
-    def from_entry(cls, e: CDEntry, *, parse_extra: bool = False) -> 'FileInfo':
+    def from_entry(
+        cls,
+        e: CDEntry, *,
+        parse_extra: bool = False,
+        normpath: bool = True
+    ) -> 'FileInfo':
+        """从中央目录条目创建 :class:`FileInfo`。
+
+        :param e: 原始中央目录条目。
+        :param parse_extra: 是否立即解析扩展字段；为 ``False`` 时延迟到首次
+            访问 :attr:`extra_fields`。
+        :param normpath: 是否规范化文件名；目录条目会自动补末尾 ``/``。
+        :return: 新的 :class:`FileInfo` 实例。
+        """
+        filename = _normpath(
+            e.filename, is_dir=e.is_folder
+            ) if normpath else e.filename
         return cls(
-            filename=e.filename,
+            filename=filename,
             file_size=e.original_size,
             compress_size=e.compress_size,
             algorithm=e.algorithm,
@@ -84,8 +192,8 @@ class FileInfo:
 
             original_extra=e.raw_extra_fields,
 
-            create_version=e.version,
-            extract_version=e.unzip_min_version,
+            create_version=e.version_made_by,
+            extract_version=e.extract_version,
 
             header_offset=e.local_header_offset,
 
@@ -96,15 +204,28 @@ class FileInfo:
 
 
 class RemoteZip:
-    """
-    远程 Zip 文件访问器
+    """远程 ZIP 文件的高层异步访问器。
 
-    （RemoteZip 不会缓存已读取的文件，你需要自己保证数据复用）
+    典型的生命周期：
 
+    1. 构造实例（不会自动读取数据源）；
+    2. 调用 :meth:`init`，或使用 :meth:`open` / ``async with`` 自动初始化；
+    3. 使用同步方法查询元数据，使用异步方法读取内容；
+    4. 调用 :meth:`close_source` 或退出 ``async with`` 关闭数据源。
+
+    初始化后 EOCD、中央目录以及派生的文件名映射会被缓存；**文件内容不会
+    被缓存**，每次 :meth:`read`/``stream`` 都会重新向数据源请求数据。
+
+    条目路径统一经过 :func:`rtzip.path_methods.normpath` 规范化：合并连续
+    斜杠并去掉开头的斜杠，但不解析 ``.``/``..``。
     """
-    # __slots__ = ('_low', '_namelist', '_mapping', '_entries', 'context')
+    __slots__ = (
+        'context', '_low', '_namelist', '_mapping',
+        '_entries', '_raw_cd', '_raw_eocd'
+    )
 
     structs = _structs
+    """暴露 :mod:`rtzip.structs` 模块，便于访问结构类型和枚举。"""
 
     def __init__(
             self,
@@ -112,6 +233,12 @@ class RemoteZip:
             context: Context | None = None,
             lowlevel: LowLevelRemoteZip | None = None,
     ):
+        """创建访问器，但不会读取任何数据。
+
+        :param source: 数据源；若同时传入 ``lowlevel``，则使用后者的数据源。
+        :param context: 默认上下文；未提供时创建空的 :class:`Context`。
+        :param lowlevel: 可注入的底层访问器，主要用于测试或复用已有连接。
+        """
         self._low = lowlevel or LowLevelRemoteZip(source)
         self.context: Context = context or Context()
 
@@ -123,6 +250,10 @@ class RemoteZip:
 
     @property
     def eocd(self) -> _structs.EOCD | _structs.Zip64EOCD:
+        """已读取的 EOCD 或 ZIP64 EOCD。
+
+        :raises ValueError: 尚未调用 :meth:`init`。
+        """
         if self._raw_eocd is None:
             raise ValueError("EOCD not fetched yet; call `init()` first.")
 
@@ -130,14 +261,20 @@ class RemoteZip:
 
     @property
     def lowlevel(self):
+        """底层的 :class:`rtzip.LowLevelRemoteZip` 实例。"""
         return self._low
 
     @property
     def source(self) -> DataSource:
+        """当前使用的数据源。"""
         return self._low.source
 
     @property
     def infolist(self) -> list[FileInfo]:
+        """所有文件的 :class:`FileInfo` 列表（顺序与中央目录一致）。
+
+        :raises ValueError: 尚未调用 :meth:`init`。
+        """
         if self._entries is None:
             if self._raw_cd is None:
                 raise ValueError("Central directory not fetched yet; call `init()` first.")
@@ -151,9 +288,9 @@ class RemoteZip:
 
     @property
     def namelist(self) -> list[bytes]:
-        """
-        获取所有的文件名（bytes）列表
-        :return: 文件名列表
+        """所有文件的规范化文件名列表。
+
+        :return: 文件名列表，顺序与中央目录一致。
         """
         if self._namelist is None:
             self._namelist = [i.filename for i in self.infolist]
@@ -162,6 +299,12 @@ class RemoteZip:
 
     @property
     def infomapping(self) -> dict[bytes, FileInfo]:
+        """规范化文件名到 :class:`FileInfo` 的映射。
+
+        如果 ZIP 中存在规范化后同名的条目，后出现的条目会覆盖先出现的。
+
+        :return: 文件名映射。
+        """
         if self._mapping is None:
             self._mapping = {
                 i.filename: i
@@ -172,9 +315,15 @@ class RemoteZip:
 
     @property
     def total_files(self):
+        """中央目录中的条目总数。"""
         return len(self.infolist)
 
     def compute_total_size(self):
+        """计算所有条目解压后大小之和。
+
+        :return: 解压后总字节数。
+        :raises ValueError: 尚未调用 :meth:`init`。
+        """
         if self._raw_cd is None:
             raise ValueError("Central directory is not fetched. Please call `init()` first")
 
@@ -183,46 +332,60 @@ class RemoteZip:
         )
 
     async def init(self) -> None:
-        """
-        初始化和拉取基本的元数据（EOCD 和中央仓库）
-        :return:
+        """读取 EOCD 和中央目录，并初始化数据源。
+
+        该方法会重新扫描并覆盖已有的元数据缓存，通常只需调用一次。
+
+        :return: ``None``。
         """
         self._raw_eocd = eocd = await self._low.scan_eocd()
         self._raw_cd = await self._low.list_central_directory_in(eocd.cd_offset, eocd.cd_size)
         await self.setup_source()
 
     async def close_source(self):
+        """关闭底层数据源。"""
         await self.source.close()
 
     async def setup_source(self):
+        """初始化底层数据源。"""
         await self.source.setup()
 
     async def __aenter__(self):
+        """进入异步上下文时自动调用 :meth:`init`。"""
         await self.init()
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        """退出异步上下文时关闭数据源。
+
+        :param exc_type: 异常类型（若有）。
+        :param exc: 异常实例（若有）。
+        :param tb: 异常回溯（若有）。
+        """
         await self.close_source()
 
     @classmethod
     async def open(cls, src: DataSource, ctx: Context | None = None) -> 'RemoteZip':
-        """
-        打开一个数据源中的 zip 文件
-        :param src: 数据源
-        :param ctx: 上下文信息
-        :return: 一个 RemoteZip 对象
+        """创建并初始化一个 :class:`RemoteZip`。
+
+        等价于 ``rz = RemoteZip(src, ctx); await rz.init(); return rz``。
+
+        :param src: 数据源。
+        :param ctx: 上下文信息。
+        :return: 已完成初始化的实例。
         """
         self = cls(src, ctx)
         await self.init()
         return self
 
     async def stream(self, filename: bytes, context: Context | None = None):
-        """
-        流式读取一个压缩包内的文件
+        """流式读取并解压一个文件。
 
-        :param filename: 压缩包内的文件名
-        :param context: 上下文信息，其中的设置会自动覆盖已有的设置
-        :return: 一个字节流异步生成器
+        不会把完整文件加载进内存；每个分块由数据源和解压器决定大小。
+
+        :param filename: 压缩包内的文件名（会自动规范化）。
+        :param context: 本次读取的上下文；会覆盖实例级上下文中的显式设置。
+        :return: 产生解压后数据块的异步生成器。
         """
         start, length, handler = await self.range_and_handler(filename, context)
 
@@ -231,32 +394,55 @@ class RemoteZip:
         async for i in gen:
             yield i
 
-    async def read(self, filename: bytes, context: Context | None = None) -> bytearray:
+    async def read(self, filename: bytes, context: Context | None = None) -> bytearray | memoryview | bytes:
+        """把文件完整读取并解压到内存。
+
+        该方法会先解析本地文件头，再根据头部大小一次性构造数据流；适合较小
+        的文件。当前实现不会用解压后的内容重新计算 CRC32，也不会校验解压后
+        总大小，除非调用方另行检查。
+
+        :param filename: 压缩包内的文件名（会自动规范化）。
+        :param context: 本次读取的上下文；会覆盖实例级上下文中的显式设置。
+        :return: 文件内容；实际类型为 ``bytearray``。
         """
-        全量加载文件的内容（底层仍然调用 .stream 方法）
 
-        建议在小文件上使用此方法
+        context = (self.context | context) if context else self.context
 
-        :param filename: 压缩包内的文件名
-        :param context: 上下文信息，其中的设置会自动覆盖已有的设置
-        :return: 一个 bytearray 表示文件内容
-        """
+        info = self.info(filename)
+        entry = info._entry
 
-        context = (self.context | context) if context else Context()
+        header, data_after = await self._low.parse_header_at(info.header_offset)
 
-        buffer = bytearray()
-        async for i in self.stream(filename, context):
-            buffer.extend(i)
+        header.fix_data_descriptor(entry)  # 如果有数据描述符，则修复 header 中的大小信息
 
-        return buffer
+        if context.read_validate_header_and_entry:
+            check_header_and_entry(header, entry)
+
+        # print(entry, header, len(data_after))
+
+        if len(data_after) >= header.compress_size:
+            raw_stream = _yield_single(data_after[:header.compress_size])
+
+        else:
+            start, length = info.header_offset + header.total_size, header.compress_size
+            raw_stream = self._low.source.read_range_stream(start, length)
+
+        handler = match_handler_for(entry, header, context)
+        buf = bytearray()
+        async for i in handler(raw_stream):
+            buf.extend(i)
+        return buf
 
     def listdir(self, path: bytes) -> list[bytes]:
+        """列出以指定目录为前缀的所有条目名。
+
+        实现基于字符串前缀，因此结果是**递归的**，会包含子目录中的文件，
+        而不只是直接子项；目录条目自身会被排除。
+
+        :param path: 目录路径（会自动规范化为以 ``/`` 结尾）。
+        :return: 匹配的条目名列表。
         """
-        获取目录下的所有文件名
-        :param path: 目录
-        :return: 目录下的所有文件名
-        """
-        path = normpath(path, ensure_end_with_sep=True)
+        path = normpath(path, is_dir=True)
         return [
             i
             for i in self.namelist
@@ -264,12 +450,14 @@ class RemoteZip:
         ]
 
     def listdir_info(self, path: bytes) -> list[FileInfo]:
+        """列出以指定目录为前缀的所有 :class:`FileInfo`。
+
+        与 :meth:`listdir` 一样是前缀匹配，结果包含子目录内容。
+
+        :param path: 目录路径（会自动规范化为以 ``/`` 结尾）。
+        :return: 匹配的 :class:`FileInfo` 列表。
         """
-        枚举该目录下所有文件的 FileInfo 对象
-        :param path: 目录路径
-        :return: 目录下所有文件的 FileInfo 对象列表
-        """
-        path = normpath(path, ensure_end_with_sep=True)
+        path = normpath(path, is_dir=True)
         return [
             i
             for i in self.infolist
@@ -277,51 +465,69 @@ class RemoteZip:
         ]
 
     def exists(self, path: bytes) -> bool:
-        """
-        判断一个文件（或目录）是否存在
-        :param path: 文件名或目录名
-        :return: 文件的存在性
+        """判断一个文件或显式目录条目是否存在。
+
+        该判断只查中央目录中的精确条目，不会根据“存在子文件”推断目录存在。
+
+        :param path: 文件名或目录名。
+        :return: 存在返回 ``True``。
         """
         return normpath(path) in self.infomapping
 
-    def info(self, filename: bytes) -> FileInfo:
+    def is_dir(self, path: bytes) -> bool:
+        """判断路径是否对应一个显式目录条目。
+
+        目录条目通常以 ``/`` 结尾；仅有子文件但没有独立目录条目的路径会
+        返回 ``False``。
+
+        :param path: 路径。
+        :return: 是目录条目返回 ``True``。
         """
-        获取文件的 ``FileInfo`` 对象
-        :param filename: 文件名
-        :return: 一个 ``FileInfo`` 对象
+        return self.exists(normpath(path, is_dir=True))
+
+    def info(self, filename: bytes) -> FileInfo:
+        """获取指定文件的元数据。
+
+        :param filename: 文件名（会自动规范化）。
+        :return: :class:`FileInfo` 对象。
+        :raises KeyError: 文件不存在。
         """
 
         return self.infomapping[normpath(filename)]
 
     def original_size(self, filename: bytes) -> int:
-        """
-        获取文件的原始大小（解压后大小）
-        :param filename: 文件名
-        :return: 文件的原始大小
+        """获取文件解压后大小。
+
+        :param filename: 文件名。
+        :return: 解压后字节数。
         """
         return self.info(filename).file_size
 
     def compressed_size(self, filename: bytes) -> int:
-        """
-        获取文件的压缩后大小
-        :param filename: 文件名
-        :return: 文件的压缩后大小
+        """获取文件压缩后大小。
+
+        :param filename: 文件名。
+        :return: 压缩后字节数。
         """
         return self.info(filename).compress_size
 
     def header_offset(self, filename: bytes) -> int:
-        """
-        获取文件的本地文件头起始偏移量
-        :param filename: 文件名
-        :return: 文件的本地文件头的起始偏移量
+        """获取本地文件头的起始偏移量。
+
+        :param filename: 文件名。
+        :return: 偏移量（从 0 开始）。
         """
         return self.info(filename).header_offset
 
     def predicted_content_range(self, filename: bytes) -> tuple[int, int]:
-        """
-        获取文件内容的区间（start, length)
-        :param filename: 文件名
-        :return: 文件内容的起始偏移量和长度
+        """根据中央目录字段预测文件内容的区间。
+
+        使用 :attr:`CDEntry.predicted_lfh_size` 计算头部长度，不读取本地
+        文件头；当本地文件头的扩展字段与中央目录不一致时，结果可能不准确。
+        需要精确区间时请使用异步的 :meth:`content_range`。
+
+        :param filename: 文件名。
+        :return: ``(起始偏移量, 长度)``。
         """
         entry = self.info(filename)._entry
         if entry is None:
@@ -332,12 +538,12 @@ class RemoteZip:
         return start, length
 
     async def content_range(self, filename: bytes, context: Context | None = None) -> tuple[int, int]:
-        """
-        获取文件内容的区间
+        """读取本地文件头并返回精确的文件内容区间。
 
-        :param filename: 文件名
-        :param context: 上下文
-        :return: 文件内容的起始偏移量和长度
+        :param filename: 文件名。
+        :param context: 本次读取的上下文。
+        :return: ``(起始偏移量, 压缩后长度)``。
+        :raises BadZipError: 启用交叉校验且头部与中央目录不一致。
         """
 
         context = (self.context | context) if context else self.context
@@ -351,13 +557,14 @@ class RemoteZip:
         return info.header_offset + header.total_size, info.compress_size
 
     async def range_and_algorithm(self, filename: bytes, context: Context | None = None) -> tuple[int, int, int]:
+        """返回文件内容区间和压缩算法编号。
 
-        """
-        获取文件内容的区间（start, length）和该文件使用的压缩算法标识
+        该实现会读取本地文件头，但不会使用 ``context``，也不会执行头部与
+        中央目录的交叉校验。
 
-        :param filename: 文件名
-        :param context: 上下文
-        :return: 一个三元组（start, length, algorithm），包含文件内容区间和压缩算法标识
+        :param filename: 文件名。
+        :param context: 保留参数，当前未使用。
+        :return: ``(起始偏移量, 压缩后长度, 算法编号)``。
         """
         info = self.info(filename)
         header = await self.header(filename)
@@ -370,11 +577,16 @@ class RemoteZip:
             context: Context | None = None
     ) -> \
             tuple[int, int, Callable[[BinaryStream], BinaryStream]]:
-        """
-        获取一个文件的内容区间和所需要的处理器
-        :param filename: 文件名
-        :param context: 上下文信息
-        :return: 文件的内容区间和所需要的处理器
+        """返回文件内容区间以及对应的解密/解压处理函数。
+
+        处理函数接收数据源的异步字节流，返回解压后的异步字节流。对于加密
+        条目，处理函数会自动完成解密（ZipCrypto 或已安装的 WinZip AES）。
+
+        :param filename: 文件名。
+        :param context: 本次读取的上下文。
+        :return: ``(起始偏移量, 压缩后长度, handler)``。
+        :raises UnsupportedAlgorithmError: 压缩算法或 AES 处理器未注册。
+        :raises BadZipError: 启用交叉校验且头部与中央目录不一致。
         """
         # entry = self.info(filename)._entry
         #
@@ -392,65 +604,51 @@ class RemoteZip:
         if ctx.read_validate_header_and_entry:
             check_header_and_entry(header, info._entry)
 
-        algorithm_handler = get_algorithm_handler(info.algorithm)
+        handler = match_handler_for(entry=info._entry, header=header, ctx=ctx)
 
-        if info.flags & _structs.ZipFlags.encrypted and info.algorithm != 99:
-            # Zip Crypto 加密方式
-            from .zip_crypto import zipcrypto_wrapper
-
-            def handler(raw: BinaryStream):
-                return algorithm_handler(
-                    zipcrypto_wrapper(raw, header.crc32, ctx),
-                    info._entry, header, ctx
-                )
-
-            return info.header_offset + header.total_size, header.compress_size, handler
-
-        else:
-            def handler(raw: BinaryStream):
-                return algorithm_handler(
-                    raw, info._entry, header, ctx
-                )
-
-            return info.header_offset + header.total_size, header.compress_size, handler
+        return info.header_offset + header.total_size, header.compress_size, handler
 
     async def header(self, filename: bytes) -> LocalFileHeader:
-        """
-        拉取一个文件的本地文件头
-        :param filename: 文件名
-        :return: 文件的本地文件头
+        """读取并解析指定文件的本地文件头。
+
+        :param filename: 文件名。
+        :return: :class:`rtzip.LocalFileHeader` 对象。
         """
         header, _ = await self._low.parse_header_at(self.info(filename).header_offset)
         return header
 
     async def read_text(self, filename: bytes, encoding='utf-8', errors='strict',
                         context: Context | None = None) -> str:
-        """
-        读取一个文本文件
-        :param filename: 文件名
-        :param encoding: 文件编码
-        :param errors: 错误处理方式
-        :param context: 上下文信息
-        :return: 文件的文本内容
+        """读取文本文件并解码。
+
+        底层先调用 :meth:`read` 读取完整字节内容，再按指定编码解码。
+
+        :param filename: 文件名。
+        :param encoding: 文本编码，默认 ``utf-8``。
+        :param errors: 解码错误处理方式，默认 ``strict``。
+        :param context: 本次读取的上下文。
+        :return: 解码后的文本。
         """
         return (await self.read(filename, context)).decode(encoding, errors=errors)
 
     def rglob(self, pattern: bytes) -> Generator[bytes, None, None]:
-        """
-        递归模式匹配文件
-    
-        :param pattern: 模式
-        :return: 匹配的文件的生成器
+        """按 ``fnmatch`` 模式匹配规范化文件名。
+
+        模式会与完整路径匹配，``*`` 也可以跨过 ``/``；它不会像文件系统的
+        ``rglob`` 那样按目录层级解释模式。
+
+        :param pattern: ``fnmatch`` 模式（``bytes``）。
+        :return: 匹配的条目名生成器。
         """
         for file in self.namelist:
             if fnmatch(file, pattern):
                 yield file
 
     def rglob_info(self, pattern: bytes) -> Generator[FileInfo, None, None]:
-        """
-        递归模式匹配文件，返回匹配到的文件的 FileInfo 对象
-        :param pattern: 模式
-        :return: 匹配到的文件的 FileInfo 对象生成器
+        """按 ``fnmatch`` 模式匹配并返回 :class:`FileInfo`。
+
+        :param pattern: ``fnmatch`` 模式（``bytes``）。
+        :return: 匹配到的 :class:`FileInfo` 生成器。
         """
         for filename, cd in self.infomapping.items():
             if fnmatch(filename, pattern):

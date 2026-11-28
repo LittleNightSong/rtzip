@@ -1,282 +1,367 @@
-from rtzip import RemoteZipfrom rtzip import RemoteZipfrom rtzip import RemoteZip
-
 # Rtzip
 
-_一个以最小的数据量提取远程 zip 文件内容的库_
+_以尽量少的数据传输读取远程 ZIP 文件。_
 
-## 特点
+`rtzip` 是一个纯 Python 的异步 ZIP 读取库。它不绑定 HTTP 客户端、对象存储
+SDK 或本地文件系统，只要求调用方提供一个能按区间读取字节的数据源。库会从
+文件尾部定位 EOCD、读取中央目录，然后只请求目标条目所需的本地文件头和
+压缩数据。
 
-- 不与任何远程数据源耦合
-- 依赖简单（只有用于解析二进制结构的 `obstruct`）、纯 Python
-- 兼容标准 zip 格式、ZIP64 扩展
+> 当前版本：`0.10.0`，要求 Python 3.12 及以上。
+
+## 特性
+
+- **数据源解耦**：通过 `DataSource` 协议接入 HTTP、S3、数据库或本地文件。
+- **按需读取**：初始化只读取 EOCD 和中央目录；读取文件时只请求对应区间。
+- **ZIP / ZIP64**：支持普通 ZIP 和 ZIP64 的大小、偏移量扩展。
+- **异步 API**：元数据查询为同步方法，网络读取和解压为异步接口。
+- **可扩展压缩算法**：内置 store、deflate、bzip2、LZMA，可选 PPMd 和 Zstd。
+- **加密条目**：支持传统 ZipCrypto 和 WinZip AES（AES 需要安装后端）。
+- **低层接口**：`RemoteZip.lowlevel` 暴露原始结构解析能力，便于自行组合。
+
+`rtzip` 不负责创建或修改 ZIP 文件，也不负责把条目解包到磁盘。
 
 ## 安装
 
-```commandline
+```bash
 pip install rtzip
 ```
 
-## 用法
+使用 `uv`：
 
-### 准备数据源
+```bash
+uv add rtzip
+```
 
-你需要先定义一个自己的数据源，再将其传递给 `RemoteZip`。
+核心包没有强制运行时依赖。按需安装可选组件：
 
-数据源需要包含五个方法：
+| 功能 | 依赖 |
+| --- | --- |
+| PPMd 解压 | `pyppmd` |
+| WinZip AES + PyCryptodome | `pycryptodome` |
+| WinZip AES + tgcrypto | `tgcrypto-c-lectr` |
+| WinZip AES + cryptography（已弃用） | `cryptography` |
+| HTTP 数据源示例 | 任意异步 HTTP 客户端，例如 `httpx`、`niquests` |
 
-- `read_range(offset, length) -> bytes | bytearray | memoryview`: 随机读取某个数据段
-- `read_range_stream(offset, length) -> AsyncGenerator[bytes | bytearray | memoryview, None]`: 流式随机读取某个数据段
-- `get_total_size() -> int`: 获取源的总大小（用于 Zip-EOCD 查找）
-- `setup() -> None`: 初始化数据源
-- `close() -> None`: 关闭数据源
+## 快速开始
+
+### 读取本地 ZIP
 
 ```python
-from rtzip import RemoteZip, DataSource
+import asyncio
 
-import niquests  # 如果你使用 niquests 作为 http 依赖的话
+from rtzip import RemoteZip
+from rtzip.builtin_sources import LocalFileSourceSync
 
 
-class HTTPSource(DataSource):
-    def __init__(self, url, session=None):
+async def main():
+    source = LocalFileSourceSync("example.zip")
+
+    # open() 是异步类方法，会完成 EOCD 和中央目录的初始化
+    rz = await RemoteZip.open(source)
+
+    # 元数据查询是同步的
+    print(rz.namelist)
+    print(rz.total_files)
+    print(rz.original_size(b"docs/readme.txt"))
+
+    # 内容读取是异步的
+    data = await rz.read(b"docs/readme.txt")
+    print(data.decode("utf-8"))
+
+    # 流式读取，适合大文件
+    async for chunk in rz.stream(b"docs/readme.txt"):
+        print(len(chunk))
+
+    await rz.close_source()
+
+
+asyncio.run(main())
+```
+
+也可以使用异步上下文管理器，进入时自动初始化、退出时自动关闭数据源：
+
+```python
+async with RemoteZip(LocalFileSourceSync("example.zip")) as rz:
+    text = await rz.read_text(b"docs/readme.txt")
+```
+
+### 使用远程数据源
+
+数据源只需实现五个方法。下面是一个基于 `httpx` 的 HTTP Range 示例；实际
+使用时请根据服务端能力处理重定向、鉴权和 `Content-Range` 校验。
+
+```python
+import httpx
+
+from rtzip import DataSource
+
+
+class HTTPRangeSource(DataSource):
+    def __init__(self, url: str, client: httpx.AsyncClient | None = None):
         self.url = url
-        self.session = session or niquests.AsyncSession()
+        self._client = client
+        self._owns_client = client is None
 
-    async def _request_range(self, offset, length):
-        resp = await self.session.get(
-            self.url,
-            headers={'Range': f"bytes={offset}-{offset + length - 1}"},
-            stream=True,
-        )
-        resp.raise_for_status()
-        if resp.status_code != 206:
-            await resp.close()
-            raise niquests.HTTPError(response=resp)
-        # 实际使用的时候，必须校验服务器的相应长度和我们期望的长度一致，否则 rtzip 将无法正常解析
-        return resp
+    async def setup(self):
+        if self._client is None:
+            self._client = httpx.AsyncClient(follow_redirects=True)
 
-    async def read_range(self, offset, length):
-        return await (await self._request_range(offset, length)).content
-
-    async def read_range_stream(self, offset, length):
-        async for i in await (await self._request_range(offset, length)).iter_content():
-            yield i
-
-    async def get_total_size(self):
-        resp = await self.session.head(self.url)
-        resp.raise_for_status()
-        return int(resp['content-length'])
-    
     async def close(self):
-        await self.session.close()
+        if self._owns_client and self._client is not None:
+            await self._client.aclose()
 
+    async def get_total_size(self) -> int:
+        await self.setup()
+        response = await self._client.head(self.url)
+        response.raise_for_status()
+        return int(response.headers["Content-Length"])
+
+    async def read_range(self, offset: int, length: int, /) -> bytes:
+        await self.setup()
+        headers = {"Range": f"bytes={offset}-{offset + length - 1}"}
+        response = await self._client.get(self.url, headers=headers)
+        response.raise_for_status()
+        if response.status_code != 206:
+            raise RuntimeError("服务器未返回 206 Partial Content")
+        data = response.content
+        if len(data) != length:
+            raise RuntimeError(f"期望 {length} 字节，实际收到 {len(data)} 字节")
+        return data
+
+    def read_range_stream(self, offset: int, length: int, /):
+        async def generator():
+            data = await self.read_range(offset, length)
+            yield data
+
+        return generator()
+```
+
+```python
+async with RemoteZip(HTTPRangeSource("https://example.com/archive.zip")) as rz:
+    print(rz.namelist)
 ```
 
 > [!WARNING]
-> rtzip 的逻辑代码默认数据源是可信的，不会对数据源返回的数据长度做任何校验。编写数据源时请务必保证返回的数据大小等于请求的大小
-> 建议检查行为越早越好
+> `rtzip` 默认信任数据源返回的长度和内容。`read_range` 与
+> `read_range_stream` 必须返回恰好请求的字节数；长度不足应在数据源内部
+> 立即抛错，否则 ZIP 结构解析可能失败或得到错误结果。
 
-### 创建实例
+## 数据源协议
+
+`rtzip.DataSource` 是一个结构化协议，不要求显式继承。完整接口如下：
 
 ```python
-rz = RemoteZip(HTTPSource(url=..., session=...)))
+from typing import AsyncGenerator, Protocol
+
+
+class DataSource(Protocol):
+    async def read_range(self, offset, length, /) -> bytes | bytearray | memoryview: ...
+    def read_range_stream(self, offset, length, /) -> AsyncGenerator[bytes, None]: ...
+    async def get_total_size(self) -> int: ...
+    async def setup(self): ...
+    async def close(self): ...
 ```
 
-`rtzip` 在实现上分为两层：
+约定：
 
-- **High-level**：`RemoteZip`，提供以规范化路径为核心的便捷接口，同时通过 `lowlevel` 属性暴露了底层 `LowLevelRemoteZip` 对象。
-- **Low-level**：`LowLevelRemoteZip`，提供读取远程 zip 文件的底层方法，全部为异步，直接操作原始路径，不自动做路径规范化，也不自动维护规范化映射表。
+- 偏移量从 0 开始，区间语义为 `[offset, offset + length)`，任何需要返回数据的
+方法应尽可能返回所需的数据，除非已经没有更多数据了。
+- `read_range_stream` **不是** `async def`，它同步返回一个异步生成器；调用
+  时不要 `await` 方法本身。
+- `get_total_size` 必须返回完整数据源大小，用于从尾部扫描 EOCD。
+- `setup` 在 `RemoteZip.init()` 拉取完中央目录后调用；`close` 应允许重复调用。
+  由于 `get_total_size` 和区间读取可能发生在 `setup` 之前，数据源应在这些
+  方法内部自行确保连接/会话已就绪。
+- 若底层使用阻塞 I/O，请在数据源内部使用线程池，避免阻塞事件循环。
 
----
+## 高层 API
 
-### High-level API
+`RemoteZip` 以规范化路径为统一入口。初始化后，EOCD、中央目录和
+`FileInfo` 映射会缓存；**文件内容不会缓存**，每次读取都会重新请求数据源。
 
-High-level API 以规范化路径（[normpath](src/rtzip/path_methods.py)）为统一入口，适合绝大多数使用场景。
-建议先调用一次 `init()` 完成元数据初始化，之后大部分查询方法都可以同步调用。
-
-#### 初始化与一次性元数据加载
+### 初始化与生命周期
 
 ```python
-# 一次性拉取 EOCD、中央目录并建立文件名 -> CDEntry 映射
-await rz.init()
+rz = RemoteZip(source)               # 仅构造，不读取数据
+await rz.init()                      # 读取 EOCD + 中央目录，并调用 source.setup()
 
-# 或者在创建实例时使用 `.open(src, ctx)` 类方法，它会自动执行初始化
-rz = RemoteZip.open(HTTPSource(url=..., session=...))
+rz = await RemoteZip.open(source)    # 构造 + init
 
-# 获取所有的文件名（bytes）列表
-names: list[bytes] = rz.namelist()
-
-# 获取「规范化文件名 -> CDEntry」的映射
-mapping = rz.namemapping()
-
-# 手动重建映射表（在中央目录变更后调用）
-rz.build_mapping()
-
+async with RemoteZip(source) as rz:  # 进入时 init，退出时 close
+    ...
 ```
 
-> [!TIP]
-> 大多数 `RemoteZip` 的元数据操作（`entry`、`exists`、`listdir` 等）都要求实例已初始化完毕，
-> 或者手动调用过了 `.lowlevel.fetch_central_directory()` 方法
-> 一般来说，通过 `.open(src, ctx)` 和调用了 `.init()` 方法的 RemoteZip 实例都可以直接执行元数据查询
+`init()` 可以重复调用，但会重新扫描并覆盖元数据缓存。
 
-#### 元数据查询
+### 元数据
+
+| 成员 | 说明 |
+| --- | --- |
+| `rz.eocd` | `EOCD` 或 `Zip64EOCD`；未初始化时抛 `ValueError` |
+| `rz.namelist` | 规范化文件名列表（属性，不是方法） |
+| `rz.infolist` | `FileInfo` 列表 |
+| `rz.infomapping` | `bytes -> FileInfo` 映射 |
+| `rz.total_files` | 条目总数 |
+| `rz.compute_total_size()` | 所有条目解压后大小之和 |
+| `rz.lowlevel` | 底层 `LowLevelRemoteZip` |
+| `rz.source` | 当前数据源 |
 
 ```python
+print(rz.namelist)
+print(rz.infolist[0].filename)
+print(rz.infomapping[b"docs/readme.txt"])
 
-# 通过规范化路径查找 CDEntry
-entry = rz.entry(b'data/file')
-
-# 以下写法是等价的，重复的斜杠和位于开头的斜杠会在规范化路径时自动消除
-# entry = rz.entry(b'/data/file')
-# entry = rz.entry(b'//data/file')
-# entry = rz.entry(b'/data//file')
-
-# 文件存在性
-if rz.exists(b'<filename>'):
-    ...
-else:
-    ...
-
-# 获取指定目录下的子项（基于文件名前缀且不包含目录本身）
-files: list[bytes] = rz.listdir(b'<filename>')
-
-# 获取指定目录下子项的 CDEntry 对象
-file_entries: list[CDEntry] = rz.listdir_entries(b'<filename>')
-
-# 模式匹配
-for i in rz.rglob(b"*.py"):
-    ...
-
-for entry in rz.rglob_entries(b"*.py"):
-    ...
-
-# 大小获取
-original_size = rz.original_size(b'<filename>')
-compressed_size = rz.compressed_size(b'<filename>')
-
-# 拉取本地文件头
-header = await rz.header(b'<filename>')
-
-# 获取文件的本地文件头起始偏移量
-header_offset = rz.header_offset(b'<filename>')
-
-# 获取文件内容的起始偏移量
-start, length = rz.content_range(b'<filename>')
-
-# 同时获取文件内容偏移量和压缩算标识
-start, length, algorithm = rz.range_and_algorithm(b'<filename>')
-
-# 同时获取文件内容偏移量和数据流处理器
-start, length, handler = rz.range_and_handler(b'<filename>')
-# 这个处理器只接受一个异步数据流生成器，返回一个异步数据流生成器，生成处理和解压后的数据
-# Handler 在调用期间会自动拉取 Local File Header
-
+entry = rz.info(b"docs/readme.txt")
+print(entry.file_size, entry.compress_size, entry.algorithm)
+print(entry.is_dir)
+print(entry.extra_fields)
 ```
 
-#### 文件读取
+`FileInfo` 是冻结的数据类，主要字段：
+
+- `filename`、`file_size`、`compress_size`、`algorithm`
+- `crc`、`flags`、`header_offset`
+- `internal_attrs`、`external_attrs`、`original_extra`
+- `create_version`、`extract_version`
+- `volumn`（分卷编号，保留历史拼写）
+- `extra_fields`（惰性解析的扩展字段）
+- `is_dir`（文件名是否以 `/` 结尾）
+
+### 路径查询
 
 ```python
+rz.exists(b"docs/readme.txt")       # 精确存在性
+rz.is_dir(b"docs")                 # 是否存在以 / 结尾的目录条目
+rz.listdir(b"docs")                # 前缀匹配，包含子目录内容
+rz.listdir_info(b"docs")           # 同上，返回 FileInfo
 
-# 直接将一个文件的解压后原始数据加载进内存
-data: bytearray = await rz.read(b'<filename>')
+for name in rz.rglob(b"*.py"):
+    print(name)
 
-
-# 流式读取和解压文件
-async for chunk in rz.stream(b'<filename>'):
-    print(chunk)
-
-# 直接以文本形式读取（底层仍然走 read）
-text = await rz.read_text(b'<filename>', encoding='utf-8', errors='strict')
+for info in rz.rglob_info(b"docs/*"):
+    print(info.filename)
 ```
 
+路径规则：
 
-#### 上下文信息
+- 连续 `/` 会合并，开头的 `/` 会被移除；`/a//b` 与 `a/b` 等价。
+- 不解析 `.`、`..`，也不做 URL 解码或大小写转换。
+- `listdir` 是**递归前缀匹配**，不是只列直接子项。
+- `exists` 只查中央目录中的精确条目，不会因为存在子文件而推断父目录存在。
+- `rglob` 使用 `fnmatch` 匹配完整路径，`*` 可以跨过 `/`。
 
-rtzip 的上下文对象允许控制：
-
-##### General
-
-- `pwd`: 在需要解密文件时提供的密码
-
-##### EOCD Scan
-
-- `eocd_scan_initial_chunk_size`: 扫描 EOCD 时初始的块大小
-- `eocd_scan_max_retry`: 最大重新拉取数据块次数
-- `eocd_scan_rechunk_factor`: 在重新拉取数据块时新的块大小系数
-- `eocd_scan_use_cache`: 是否允许复用缓存在实例中的 EOCD 信息
-
-##### Extra
-
-当你为 `Context` 对象赋值新的属性的时候，配置会被放入 `.extras` 字典中
-当你访问一个 `Context` 不存在的属性的时候，会尝试先在 `.extras` 中查找，再抛出错误
-
-> [!NOTE]
-> 上下文对象的配置能力将会随着新版本的发布而继续拓展
-
-##### 上下文的合并
-
-你可以将通过 `|` 运算符合并两个 `Context` 对象，这样会产生一个新对象
-
-你也可以通过 `Context | dict` 的运算将上下文和字典配置合并，
-字典中在 `Context` 中声明的部分会合并到属性中，额外的部分会合并到 `.extras` 字典中
-
-
-> [!TIP]
-> 更具体的文档参见方法和类的文档注释
-
----
-
-### Low-Level API
-
-待补充
-
----
-
-### 自定义压缩算法支持
+### 内容读取
 
 ```python
-# 示例：扩展 PPMd 算法支持（基于 ppmd 库）
-import ppmd
-from rtzip import algorithm_handler
+data: bytearray = await rz.read(b"docs/readme.txt")
+text: str = await rz.read_text(b"docs/readme.txt", encoding="utf-8")
 
-
-@algorithm_handler(0x000A)
-async def ppmd_wrapper(raw_generator, entry, header, ctx):
-    decomp = ppmd.Ppmd7Decompressor()
-    async for chunk in raw_generator:
-        yield decomp.decompress(chunk)
-
-
-# 这之后使用 RemoteZip 时遇到 ppmd 算法会自动应用你的包装器
-
-# 如果想要重写某个内置的包装器
-# 你需要指定 `override=True`，否则程序将会阻止覆盖行为
-@algorithm_handler(0x0008, override=True)
-async def your_deflate_wrapper(raw_generator, entry, header, ctx):
+async for chunk in rz.stream(b"docs/readme.txt"):
     ...
 
-# raw generator 是一个异步生成器，每次迭代产生一个 bytes/bytearray/memoryview 对象
-# entry 是这个文件的 CDEntry 对象
-# header 是这个文件的 LocalFileHeader 对象
-# context 是调用 `read` 等方法时传入的 context 与 `RemoteZip` 实例级上下文的合并结果
-
+header = await rz.header(b"docs/readme.txt")
+start, length = await rz.content_range(b"docs/readme.txt")
+start, length, algorithm = await rz.range_and_algorithm(b"docs/readme.txt")
+start, length, handler = await rz.range_and_handler(b"docs/readme.txt")
 ```
 
-### 启用加密文件支持
+- `read` 会把完整内容加载进内存并返回 `bytearray`。
+- `stream` 返回解压后的异步字节流。
+- `header` 读取并解析本地文件头。
+- `content_range` 读取本地文件头后返回精确的 `(start, length)`。
+- `range_and_algorithm` 返回 `(start, length, algorithm)`；该实现不会执行
+  头部与中央目录的交叉校验。
+- `range_and_handler` 返回可直接作用于数据流的处理函数，加密条目会在其中
+  自动解密。
+- `predicted_content_range` 是不读取本地文件头的同步预测方法；当本地文件头
+  的扩展字段与中央目录不同时可能不准确，需要精确结果时用 `content_range`。
 
-rtzip 提供了基于`cryptography`和`tgcrypto-c-lectr`的加密支持，同时也允许自定义加密后端。
+## Context
 
-#### pycryptodome
+`Context` 保存本次读取的配置。可以在构造 `RemoteZip` 时传入实例级上下文，
+也可以在单次读取时传入临时上下文；临时上下文的显式设置会覆盖实例级设置。
 
 ```python
+from rtzip import Context
+
+ctx = Context(pwd=b"password")
+rz = RemoteZip(source, ctx)
+
+data = await rz.read(b"secret.txt", Context(pwd=b"another-password"))
+```
+
+当前可用的公开字段：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `pwd` | `None` | 解密密码，必须是 `bytes` |
+| `read_validate_header_and_entry` | `False` | 是否交叉校验本地文件头与中央目录 |
+| `extras` | `{}` | 未声明的扩展配置，详见下文 |
+
+<!--
+以下上下文选项已在 Context 中定义，但尚未接入高层读取流程，暂不在 README 中公开。
+待对应功能接入后再恢复：
+
+| `eocd_scan_initial_chunk_size` | `256` | EOCD 首次扫描分块大小 |
+| `eocd_scan_max_retry` | `4` | EOCD 最大扫描次数 |
+| `eocd_scan_rechunk_factor` | `1` | EOCD 扫描分块增长系数 |
+| `eocd_scan_use_cache` | `True` | 是否复用已有 EOCD 缓存 |
+| `read_size_max` | `None` | 解压后大小上限 |
+| `read_size_max_overflow` | `None` | 允许超出声明大小的绝对量 |
+| `read_size_max_overflow_percent` | `None` | 允许超出声明大小的比例 |
+-->
+
+使用 `|` 合并两个上下文，右侧对象**显式设置过**的字段优先：
+
+```python
+base = Context(pwd=b"a", read_validate_header_and_entry=True)
+override = Context(pwd=b"b")
+merged = base | override
+
+assert merged.pwd == b"b"
+assert merged.read_validate_header_and_entry is True
+```
+
+`extras` 会做浅合并。未声明的属性会写入 `extras`，读取时也可以从
+`extras` 取值：
+
+```python
+ctx = Context()
+ctx.retries = 3          # 等价于 ctx.extras["retries"] = 3
+assert ctx.retries == 3
+```
+
+`Context | dict` 目前不受支持，执行该表达式会抛出 `TypeError`。
+
+## 加密支持
+
+### ZipCrypto
+
+传统 ZipCrypto 条目只需在上下文中提供密码：
+
+```python
+rz = RemoteZip(source, Context(pwd=b"password"))
+data = await rz.read(b"secret.txt")
+```
+
+ZipCrypto 的安全性很弱，仅用于兼容旧文件；新文件建议使用 WinZip AES。
+
+### WinZip AES
+
+AES 条目的算法编号为 `99`，需要先安装一个密码学后端。推荐 PyCryptodome：
+
+```python
+from rtzip import Context, RemoteZip
 from rtzip.wzaes_backends import pycryptodome_impl
 
 pycryptodome_impl.install()
+
+async with RemoteZip(source, Context(pwd=b"password")) as rz:
+    data = await rz.read(b"secret.txt")
 ```
 
-rtzip 还有一个基于 `cryptography` 的加密支持，但由于其硬性约束，使用对性能影响极大
-
-
-#### Tgcrypto-c-lectr
+也可以使用 `tgcrypto-c-lectr`：
 
 ```python
 from rtzip.wzaes_backends import tgcrypto_c_lectr_impl
@@ -284,127 +369,199 @@ from rtzip.wzaes_backends import tgcrypto_c_lectr_impl
 tgcrypto_c_lectr_impl.install()
 ```
 
-> [!NOTE]
-> [`tgcrypto-c-lectr`](https://github.com/LittleNightSong/tgcrypto-c-lectr) 
-> 是基于 'tgcrypto-c' 衍生的项目， 其修改了 `CTR` 的实现使计数器变为 `WinZip AES` 所需的小端序。
-
-#### cryptography (已弃用)
-
-如果没有 `cryptography` 的强制需求，我们更建议使用 `pycryptodome`。
+`cryptography` 后端已弃用，仅用于兼容旧环境：
 
 ```python
 from rtzip.wzaes_backends import cryptography_impl
 
 cryptography_impl.install()
-
 ```
 
-#### 自定义解密后端
+后端必须在读取 AES 条目之前安装，否则会抛出 `UnsupportedAlgorithmError`
+或缺少 PBKDF2/AES 实现的 `ValueError`。
 
-自定义后端要求你提供两个方法的实现：`PBKDF2_HMAC_SHA1` 以及 `AESCipher`。
-实现可以参考 `pycryptodome` 后端的源码：
+### 自定义密码学实现
 
-```python
-# Written by DeepSeek
-
-from Crypto.Cipher import AES
-from Crypto.Protocol.KDF import PBKDF2
-from Crypto.Hash import SHA1
-from Crypto.Util import Counter
-
-
-def pbkdf2_hmac_pycryptodome(pwd: bytes, length: int, salt: bytes, iterations: int) -> bytes:
-    """
-    使用 PyCryptodome 的 PBKDF2 实现
-    """
-    return PBKDF2(
-        password=pwd,
-        salt=salt,
-        dkLen=length,
-        count=iterations,
-        hmac_hash_module=SHA1
-    )
-
-
-class PyCryptodomeAESCipher:
-    __slots__ = ('_cipher',)
-
-    def __init__(self, cipher):
-        self._cipher = cipher
-
-    @classmethod
-    def get_cipher(cls, enc_key: bytes):
-        """
-        创建 AES-CTR 解密器
-        """
-        ctr = Counter.new(128, little_endian=True, initial_value=1)
-        cipher = AES.new(enc_key, AES.MODE_CTR, counter=ctr)
-        return cls(cipher)
-
-    def update(self, encrypted_data: bytes) -> bytes:
-        return self._cipher.decrypt(encrypted_data)
-
-    def finalize(self) -> bytes:
-        # pycryptodome 的 CTR 模式没有 finalize，直接返回空
-        return b''
-
-
-def install():
-    from rtzip.wz_aes import install
-    install(pbkdf2_hmac_pycryptodome, PyCryptodomeAESCipher)
-
-```
-
-#### 自定义解密后端（2）
-
-也许你只想修改某些特定的算法，比如——把 PBKDF2_HMAC_SHA1 替换成标准库的实现，或者换用另一种加密库来做 Cipher。
-
-这些功能通过两个装饰器实现：
-
-- `pbkdf2_hmac_implement(func)`: 注册一个 PBKDF2_HMAC_SHA1 实现
-- `aes_cipher_implement(cls)`: 注册一个 AESCipher 实现
-
-它们并不强制成对出现，但是你需要确保两种实现都有被设置。
-
-这两个函数都位于 `rtzip.zip_aes` 下。
+可以只替换 PBKDF2 或 AES 解密器中的一个：
 
 ```python
-from rtzip.wz_aes import pbkdf2_hmac_implement, aes_cipher_implement
+from rtzip.wz_aes import aes_cipher_implement, pbkdf2_hmac_implement
 
 
 @pbkdf2_hmac_implement
-def your_hmac_implement(pwd: bytes, length: int, salt: bytes, iterations: int):
+def my_pbkdf2(pwd: bytes, length: int, salt: bytes, iterations: int) -> bytes:
     ...
 
 
 @aes_cipher_implement
-class YourAESCipher:
+class MyAESCipher:
     @classmethod
     def get_cipher(cls, enc_key: bytes):
-        return cls(...)
-
-    def update(self, encrypted_data: bytes | bytearray | memoryview) -> bytes | bytearray | memoryview:
         ...
 
-    def finalize(self) -> bytes | bytearray | memoryview:
+    def update(self, encrypted_data: bytes) -> bytes:
+        ...
+
+    def finalize(self) -> bytes:
         ...
 
 
+from rtzip.wz_aes import install
 
+install()  # 注册算法 99 处理器；不会覆盖已有的 PBKDF2/AES 实现
 ```
 
-在你实现了需要的功能后，调用 `rtzip.zip_aes.install()` 正式启用 WinZip-AES 支持。
+`install(pbkdf2_hmac=None, aes_cipher=None, override=False)` 可以用参数直接
+注册实现；`override=True` 会覆盖已注册的算法 99 处理器。
 
-这个函数将注册一个 `algorithm=0x63(99)` 的 `algorithm_handler`（参见：[自定义压缩算法支持](#自定义压缩算法支持)），
-注意不要覆盖它（如果你想使用来自 `rtzip` 的解密实现的话）。
+## 压缩算法
 
-> [!TIP]
-> `rtzip.zip_aes.install(pbkdf2_implement=None, cipher_implement=None)` 会自动设置传入的 implements，如果你已经使用装饰器的形式
-> 设置了某个实现，可以在调用 `install` 时省略传入它
+内置支持：
 
-# 许可证
+| 编号 | 算法 | 说明 |
+| --- | --- | --- |
+| `0` | store | 不压缩 |
+| `8` | deflate | 标准 ZIP deflate |
+| `12` | bzip2 | 依赖标准库 `bz2` |
+| `14` | LZMA | 解析 ZIP 的 LZMA 头 |
+| `98` | PPMd | 需要 `pyppmd`，默认延迟启用 |
+| `93` | Zstandard | 仅 Python 3.14+，实验性 |
 
-本项目采用 `BSD 3-Clause License`，全文参见 [LICENSE](LICENSE)
+启用 PPMd：
 
----
-此 README 由 DeepSeek 协助整理
+```python
+import pyppmd  # 必须在 rtzip 导入前，或在之后手动启用
+from rtzip.builtin_codecs import ppmd_handler
+
+ppmd_handler.handler_enable()
+
+from rtzip import RemoteZip
+```
+
+如果先导入 `rtzip` 再导入 `pyppmd`，自动启用检查不会再次执行，此时请显式
+调用 `ppmd_handler.handler_enable()`。
+
+### 自定义压缩算法
+
+```python
+from rtzip import algorithm_handler
+
+
+@algorithm_handler(0x000A)
+async def my_algorithm(raw_data, entry, header, context):
+    async for chunk in raw_data:
+        yield decompress(chunk)
+```
+
+处理器签名为：
+
+```python
+async def handler(raw_data, entry, header, context) -> AsyncGenerator[bytes, None]:
+    ...
+```
+
+- `raw_data`：压缩后的异步字节流；加密条目已完成解密。
+- `entry`：对应的 `CDEntry`。
+- `header`：对应的 `LocalFileHeader`，某些调用路径可能为 `None`。
+- `context`：本次读取使用的合并后上下文。
+
+注册时的注意事项：
+
+- 默认禁止覆盖已注册的编号；需要覆盖时传 `override=True`。
+- 使用 `define=True` 可以只定义处理器而不立即启用。
+- 被装饰的函数会获得 `handler_enable()`、`handler_disable()` 和
+  `handler_enable_force()` 三个方法。
+- 也可以用 `add_algorithm_handler(handler, algorithm, override=False)` 直接
+  注册已有函数。
+
+## 低层 API
+
+`LowLevelRemoteZip` 直接操作原始 ZIP 结构，不规范化路径、不建立文件名映射、
+不自动解密或解压。大多数场景应优先使用 `RemoteZip`。
+
+```python
+from rtzip.lowlevel_remotezip import LowLevelRemoteZip
+
+low = LowLevelRemoteZip(source)
+
+eocd = await low.scan_eocd(
+    initial_chunk_size=256,
+    max_retry=4,
+    retry_factor=2,
+)
+
+entries = await low.list_central_directory_in(eocd.cd_offset, eocd.cd_size)
+
+header, data_after = await low.parse_header_at(entries[0].local_header_offset)
+```
+
+主要方法：
+
+| 方法 | 说明 |
+| --- | --- |
+| `parse_eocd_at(offset)` | 解析指定偏移量处的传统 EOCD |
+| `scan_eocd(...)` | 从尾部扫描 EOCD，并按需解析 ZIP64 |
+| `parse_central_directory_in(offset, size)` | 异步生成中央目录条目 |
+| `list_central_directory_in(offset, size)` | 返回中央目录条目列表 |
+| `parse_header_at(offset)` | 返回 `(LocalFileHeader, 头部后的数据)` |
+
+## 错误处理
+
+所有库内异常都继承自 `RtZipError`：
+
+| 异常 | 含义 |
+| --- | --- |
+| `UnsupportedAlgorithmError` | 压缩算法没有注册处理器 |
+| `WrongPasswordError` | 缺少密码或密码错误 |
+| `BadZipError` | ZIP 结构不合法或字段矛盾 |
+| `WinzipAESError` | WinZip AES 错误基类 |
+| `BadWinzipAESData` | AES 数据布局或长度不合法 |
+| `HMACError` | AES 数据 HMAC 校验失败 |
+| `NotEnoughDataError` | 数据源返回的数据不足 |
+| `InvalidOffsetError` | 偏移量/长度超出可用范围（保留） |
+
+```python
+from rtzip import RtZipError, WrongPasswordError
+
+try:
+    data = await rz.read(b"secret.txt")
+except WrongPasswordError:
+    ...
+except RtZipError as exc:
+    print(type(exc).__name__, exc)
+```
+
+数据源自身抛出的异常（例如 HTTP 错误）不会被包装，调用方可以按自己的
+客户端类型捕获。
+
+## 已知限制与安全说明
+
+- **不校验内容完整性**：`read`/`stream` 不会用解压后的内容重新计算并比较
+  CRC32，也不会校验解压后总大小。启用 `read_validate_header_and_entry` 只
+  校验本地文件头与中央目录中的元数据是否一致。需要完整性保证时请在读取后
+  自行校验。
+- **信任数据源**：库假设数据源返回的长度准确，不对每次区间响应做防御性
+  校验；恶意数据源可能构造出异常结构。
+- **大小保护未接入**：`safety_wrappers` 目前是实验能力，尚未由高层 API
+  自动应用。
+- **分卷 ZIP**：结构字段会解析，但未实现跨分卷内容拼装，主要面向单文件 ZIP。
+- **不落盘**：本库不提供解包到文件系统的 API，因此不涉及路径穿越写入；但
+  条目名仍是不可信字节串，调用方自行落盘时需要做路径校验。
+- **ZipCrypto 不安全**：仅用于兼容旧格式，不应作为新数据的加密方案。
+- **Zstd 实验性**：仅在 Python 3.14+ 可用，尚未经过完整测试。
+
+## 开发与测试
+
+项目使用 `uv` 管理环境和依赖：
+
+```bash
+uv sync
+uv run pytest
+```
+
+测试使用 `samples/` 下的预生成 ZIP 样本，覆盖不同压缩算法、加密方式和
+ZIP64 场景。
+
+## 许可证
+
+本项目采用 BSD 3-Clause License，全文参见 [LICENSE](LICENSE)。
