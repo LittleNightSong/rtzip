@@ -307,19 +307,6 @@ data = await rz.read(b"secret.txt", Context(pwd=b"another-password"))
 | `read_size_max_overflow_percent` | `None`  | 限制解压后数据超出声明大小的百分比        |
 | `extras`                         | `{}`    | 未声明的扩展配置，详见下文                |
 
-<!--
-以下上下文选项已在 Context 中定义，但尚未接入高层读取流程，暂不在 README 中公开。
-待对应功能接入后再恢复：
-
-| `eocd_scan_initial_chunk_size` | `256` | EOCD 首次扫描分块大小 |
-| `eocd_scan_max_retry` | `4` | EOCD 最大扫描次数 |
-| `eocd_scan_rechunk_factor` | `1` | EOCD 扫描分块增长系数 |
-| `eocd_scan_use_cache` | `True` | 是否复用已有 EOCD 缓存 |
-| `read_size_max` | `None` | 解压后大小上限 |
-| `read_size_max_overflow` | `None` | 允许超出声明大小的绝对量 |
-| `read_size_max_overflow_percent` | `None` | 允许超出声明大小的比例 |
--->
-
 使用 `|` 合并两个上下文，右侧对象**显式设置过**的字段优先：
 
 ```python

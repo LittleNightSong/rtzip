@@ -6,6 +6,7 @@
 """
 
 import dataclasses
+import datetime
 from fnmatch import fnmatch
 from typing import AsyncGenerator, Callable, Generator
 
@@ -106,6 +107,7 @@ class FileInfo:
     :ivar file_size: 解压后大小。
     :ivar compress_size: 压缩后大小。
     :ivar algorithm: 压缩算法编号。
+    :ivar last_modified: 文件的最后修改日期，精确到 2s。
     :ivar volume: 条目所在的分卷编号（字段名保留历史拼写）。
     :ivar crc: CRC32 校验值。
     :ivar internal_attrs: 内部文件属性。
@@ -124,7 +126,7 @@ class FileInfo:
     compress_size: int
     algorithm: int
 
-    # last_modified: datetime.datetime
+    last_modified: datetime.datetime
 
     volume: int
     crc: int
@@ -187,7 +189,7 @@ class FileInfo:
             compress_size=e.compress_size,
             algorithm=e.algorithm,
 
-            # last_modified=e.last_modified_datetime,
+            last_modified=e.last_modified_datetime,
 
             volume=e.disk_id,
             crc=e.crc32,
