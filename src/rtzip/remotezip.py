@@ -113,7 +113,8 @@ class FileInfo:
     :ivar internal_attrs: 内部文件属性。
     :ivar external_attrs: 外部文件属性。
     :ivar original_extra: 原始扩展字段。
-    :ivar create_version: 创建者版本字段。
+    :ivar create_system: 创建者操作系统。
+    :ivar create_version: 创建者使用的 ZIP 版本。
     :ivar extract_version: 解压所需的最低 ZIP 版本。
     :ivar header_offset: 本地文件头偏移量。
     :ivar flags: 通用目的标志位。
@@ -135,7 +136,8 @@ class FileInfo:
     external_attrs: int
     original_extra: bytes
 
-    create_version: int
+    create_system: int
+    create_version: tuple[int, int]
     extract_version: int
 
     header_offset: int
@@ -164,6 +166,14 @@ class FileInfo:
     @property
     def os_external_attrs(self) -> _structs.OSExternalAttrs:
         return self.raw_entry.os_external_attrs
+
+    @property
+    def real_algorithm(self) -> int:
+        if self.algorithm == 99:
+            aes_extra = self.extra_fields[0x9901]
+            real_algorithm = int.from_bytes(aes_extra[5:6])
+            return real_algorithm
+        return self.algorithm
 
     @classmethod
     def from_entry(
@@ -199,7 +209,8 @@ class FileInfo:
 
             original_extra=e.raw_extra_fields,
 
-            create_version=e.version_made_by,
+            create_system=e.host_os_made_by,
+            create_version=e.zip_ver_made_by,
             extract_version=e.extract_version,
 
             header_offset=e.local_header_offset,

@@ -243,10 +243,10 @@ def get_decrypt_info(pwd, key_len, salt, /):
 
 # @algorithm_handler(0x0063)
 async def zip_aes_stream_decryptor(
-        io,
-        compressed_size,
-        aes_extra,
-        raw_aes_extra, pwd, /
+        io: StreamIO,
+        compress_size: int,
+        aes_extra: AESExtraData,
+        raw_aes_extra: bytes | bytearray | memoryview, pwd: bytes, /
 ):
     """解密一个 WinZip AES 数据流并校验 HMAC。
 
@@ -255,7 +255,7 @@ async def zip_aes_stream_decryptor(
     密码，再流式解密，最后比较 HMAC。
 
     :param io: 包装了条目数据的 :class:`rtzip.stream_io.StreamIO`。
-    :param compressed_size: 中央目录记录的压缩后大小。
+    :param compress_size: 中央目录记录的压缩后大小。
     :param aes_extra: 已解析的 :class:`AESExtraData`。
     :param raw_aes_extra: ``0x9901`` 扩展字段的原始字节。
     :param pwd: 用户密码。
@@ -270,7 +270,7 @@ async def zip_aes_stream_decryptor(
     mac_length = 10
 
     if aes_extra.vendor_version == 3:
-        offset = aes_extra.__cstruct__.size
+        offset = aes_extra.__STRUCT__.size
         mac_length = int.from_bytes(
             raw_aes_extra[offset:offset + 2], 'little'
         )
@@ -281,10 +281,10 @@ async def zip_aes_stream_decryptor(
 
     enc_header_len = salt_len + 2
 
-    encrypted_data_len = compressed_size - enc_header_len - mac_length
+    encrypted_data_len = compress_size - enc_header_len - mac_length
     if encrypted_data_len < 0:
         raise BadWinzipAESData(
-            f'Invalid compressed_size: {compressed_size} '
+            f'Invalid compressed_size: {compress_size} '
             f'(enc_header_len={enc_header_len}, mac_length={mac_length})'
         )
 
