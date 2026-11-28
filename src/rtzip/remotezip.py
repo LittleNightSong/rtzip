@@ -209,8 +209,8 @@ class FileInfo:
 
             original_extra=e.raw_extra_fields,
 
-            create_system=e.host_os_made_by,
-            create_version=e.zip_ver_made_by,
+            create_system=e.create_system,
+            create_version=e.create_zip_ver,
             extract_version=e.extract_version,
 
             header_offset=e.local_header_offset,

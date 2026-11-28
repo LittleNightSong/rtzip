@@ -515,7 +515,7 @@ class CDEntry:
         return bool(self.flags & ZipFlags.strong_encryption)
 
     @property
-    def host_os_made_by(self) -> int:
+    def create_system(self) -> int:
         """创建者使用的主机系统编号。
 
         :return: 高字节值，参见 :class:`ZipHostOS`。
@@ -523,13 +523,17 @@ class CDEntry:
         return (self.version_made_by >> 8) & 0xFF
 
     @property
-    def zip_ver_made_by(self) -> tuple[int, int]:
+    def create_zip_ver(self) -> tuple[int, int]:
         """创建者使用的 ZIP 规范版本。
 
         :return: ``(主版本, 次版本)``。
         """
         zip_ver = (self.version_made_by & 0xFF)
-        return zip_ver // 10, zip_ver % 10
+        return divmod(zip_ver, 10)
+
+    @property
+    def extract_version_tuple(self) -> tuple[int, int]:
+        return divmod(self.extract_version, 10)
 
     @property
     def os_external_attrs(self) -> OSExternalAttrs:
@@ -538,7 +542,7 @@ class CDEntry:
         :return: 对应主机系统的属性对象。
         :raises ValueError: 主机系统编号不受支持。
         """
-        return ZipExternalFileAttrs.parse(self.external_file_attrs, self.host_os_made_by)
+        return ZipExternalFileAttrs.parse(self.external_file_attrs, self.create_system)
 
     @property
     def is_folder(self):
