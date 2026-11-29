@@ -5,8 +5,6 @@
 元数据，异步读取指定条目的内容。文件内容不会被缓存。
 """
 
-import dataclasses
-import datetime
 from fnmatch import fnmatch
 from typing import Callable, Generator
 
@@ -14,9 +12,9 @@ from . import structs as _structs
 from .algorithm_register import is_algorithm_handler_available, get_algorithm_handler
 from .context import Context
 from .errors import UnsupportedAlgorithmError, BadZipError
+from .fileinfo import FileInfo
 from .lowlevel_remotezip import LowLevelRemoteZip
 from .path_methods import normpath
-from .path_methods import normpath as _normpath
 from .protocols import DataSource, BinaryStream
 from .structs import CDEntry, LocalFileHeader
 
@@ -88,125 +86,6 @@ def match_handler_for(entry: CDEntry, header: LocalFileHeader, ctx: Context):
     return handler
 
 
-@dataclasses.dataclass(slots=True, kw_only=True, frozen=True)
-class FileInfo:
-    """面向用户的不可变文件元数据快照。
-
-    由 :meth:`FileInfo.from_entry` 从 :class:`rtzip.CDEntry` 转换而来。
-    文件名默认会被 :func:`rtzip.path_methods.normpath` 规范化，因此与
-    ``infolist``/``infomapping`` 中的键一致。
-
-    :ivar filename: 规范化后的文件名（``bytes``）。
-    :ivar file_size: 解压后大小。
-    :ivar compress_size: 压缩后大小。
-    :ivar algorithm: 压缩算法编号。
-    :ivar last_modified: 文件的最后修改日期，精确到 2s。
-    :ivar volume: 条目所在的分卷编号（字段名保留历史拼写）。
-    :ivar crc: CRC32 校验值。
-    :ivar internal_attrs: 内部文件属性。
-    :ivar external_attrs: 外部文件属性。
-    :ivar original_extra: 原始扩展字段。
-    :ivar create_system: 创建者操作系统。
-    :ivar create_version: 创建者使用的 ZIP 版本。
-    :ivar extract_version: 解压所需的最低 ZIP 版本。
-    :ivar header_offset: 本地文件头偏移量。
-    :ivar flags: 通用目的标志位。
-    :ivar raw_entry: 对应的原始中央目录条目。
-    :ivar _parsed_extra: 惰性解析后的扩展字段缓存。
-    """
-
-    filename: bytes
-    file_size: int
-    compress_size: int
-    algorithm: int
-
-    last_modified: datetime.datetime
-
-    volume: int
-    crc: int
-
-    internal_attrs: int
-    external_attrs: int
-    original_extra: bytes
-
-    create_system: int
-    create_version: tuple[int, int]
-    extract_version: int
-
-    header_offset: int
-
-    flags: int
-
-    raw_entry: CDEntry
-
-    @property
-    def extra_fields(self):
-        """惰性解析的扩展字段字典（``header_id -> raw_data``）。
-
-        :return: 扩展字段字典；首次访问后会缓存在对象上。
-        """
-        return self.raw_entry.extra_fields
-
-    @property
-    def is_dir(self):
-        """文件名是否以 ``/`` 结尾，表示目录条目。"""
-        return self.filename.endswith(b'/')
-
-    @property
-    def os_external_attrs(self) -> _structs.OSExternalAttrs:
-        return self.raw_entry.os_external_attrs
-
-    @property
-    def real_algorithm(self) -> int:
-        if self.algorithm == 99:
-            aes_extra = self.extra_fields[0x9901]
-            real_algorithm = int.from_bytes(aes_extra[5:6])
-            return real_algorithm
-        return self.algorithm
-
-    @classmethod
-    def from_entry(
-            cls,
-            e: CDEntry, *,
-            normpath: bool = True
-    ) -> 'FileInfo':
-        """从中央目录条目创建 :class:`FileInfo`。
-
-        :param e: 原始中央目录条目。
-        :param normpath: 是否规范化文件名；目录条目会自动补末尾 ``/``。
-        :return: 新的 :class:`FileInfo` 实例。
-        """
-        filename = _normpath(
-            e.filename, is_dir=e.is_folder
-        ) if normpath else e.filename
-        return cls(
-            filename=filename,
-            file_size=e.original_size,
-            compress_size=e.compress_size,
-            algorithm=e.algorithm,
-
-            last_modified=e.last_modified_datetime,
-
-            volume=e.disk_id,
-            crc=e.crc32,
-
-            internal_attrs=e.internal_file_attrs,
-            external_attrs=e.external_file_attrs,
-
-            original_extra=e.raw_extra_fields,
-
-            create_system=e.create_system,
-            create_version=e.create_zip_ver,
-            extract_version=e.extract_version,
-
-            header_offset=e.local_header_offset,
-
-            flags=e.flags,
-
-            raw_entry=e
-        )
-
-
 class RemoteZip:
     """远程 ZIP 文件的高层异步访问器。
 
@@ -275,7 +154,7 @@ class RemoteZip:
 
     @property
     def infolist(self) -> list[FileInfo]:
-        """所有文件的 :class:`FileInfo` 列表（顺序与中央目录一致）。
+        """所有文件的 :class:`rtzip.fileinfo.FileInfo` 列表（顺序与中央目录一致）。
 
         :raises ValueError: 尚未调用 :meth:`init`。
         """
@@ -303,7 +182,7 @@ class RemoteZip:
 
     @property
     def infomapping(self) -> dict[bytes, FileInfo]:
-        """规范化文件名到 :class:`FileInfo` 的映射。
+        """规范化文件名到 :class:`rtzip.fileinfo.FileInfo` 的映射。
 
         如果 ZIP 中存在规范化后同名的条目，后出现的条目会覆盖先出现的。
 
@@ -478,12 +357,12 @@ class RemoteZip:
         ]
 
     def listdir_info(self, path: bytes) -> list[FileInfo]:
-        """列出以指定目录为前缀的所有 :class:`FileInfo`。
+        """列出以指定目录为前缀的所有 :class:`rtzip.fileinfo.FileInfo`。
 
         与 :meth:`listdir` 一样是前缀匹配，结果包含子目录内容。
 
         :param path: 目录路径（会自动规范化为以 ``/`` 结尾）。
-        :return: 匹配的 :class:`FileInfo` 列表。
+        :return: 匹配的 :class:`rtzip.fileinfo.FileInfo` 列表。
         """
         path = normpath(path, is_dir=True)
 
@@ -531,7 +410,7 @@ class RemoteZip:
         """获取指定文件的元数据。
 
         :param filename: 文件名（会自动规范化）。
-        :return: :class:`FileInfo` 对象。
+        :return: :class:`rtzip.fileinfo.FileInfo` 对象。
         :raises KeyError: 文件不存在。
         """
 
@@ -682,10 +561,10 @@ class RemoteZip:
                 yield file
 
     def rglob_info(self, pattern: bytes) -> Generator[FileInfo, None, None]:
-        """按 ``fnmatch`` 模式匹配并返回 :class:`FileInfo`。
+        """按 ``fnmatch`` 模式匹配并返回 :class:`rtzip.fileinfo.FileInfo`。
 
         :param pattern: ``fnmatch`` 模式（``bytes``）。
-        :return: 匹配到的 :class:`FileInfo` 生成器。
+        :return: 匹配到的 :class:`rtzip.fileinfo.FileInfo` 生成器。
         """
         for filename, cd in self.infomapping.items():
             if fnmatch(filename, pattern):

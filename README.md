@@ -244,7 +244,7 @@ print(entry.extra_fields)
 ```python
 rz.exists(b"docs/readme.txt")  # 精确存在性
 rz.is_dir(b"docs")  # 是否存在以 / 结尾的目录条目
-rz.listdir(b"docs")  # 前缀匹配，包含子目录内容
+rz.listdir(b"docs")  # 前缀匹配，只返回子项的名称
 rz.listdir_info(b"docs")  # 同上，返回 FileInfo
 
 for name in rz.rglob(b"*.py"):
@@ -258,7 +258,6 @@ for info in rz.rglob_info(b"docs/*"):
 
 - 连续 `/` 会合并，开头的 `/` 会被移除；`/a//b` 与 `a/b` 等价。
 - 不解析 `.`、`..`，也不做 URL 解码或大小写转换。
-- `listdir` 是**递归前缀匹配**，不是只列直接子项。
 - `exists` 只查中央目录中的精确条目，不会因为存在子文件而推断父目录存在。
 - `rglob` 使用 `fnmatch` 匹配完整路径，`*` 可以跨过 `/`。
 
