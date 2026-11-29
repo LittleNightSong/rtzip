@@ -6,7 +6,8 @@
 """
 
 from contextlib import contextmanager
-from typing import AsyncGenerator
+
+from .protocols import BinaryStream
 
 
 class StreamIO:
@@ -23,11 +24,12 @@ class StreamIO:
     :ivar _at_eof: 底层生成器是否已经耗尽。
     """
 
-    __slots__ = ('_data_generator', '_buffer', '_pos', '_in_use', '_at_eof')
+    __slots__ = ('_data_generator', '_buffer', '_buffer_limit', '_pos', '_in_use', '_at_eof')
 
     def __init__(
             self,
-            async_gen: AsyncGenerator[bytes | bytearray | memoryview, None]
+            async_gen: BinaryStream,
+            buffer_limit: int = 8192,
     ):
         """包装一个异步字节流。
 
@@ -35,10 +37,15 @@ class StreamIO:
         """
         self._data_generator = async_gen
         self._pos = 0
+        self._buffer_limit = buffer_limit
         self._buffer = bytearray()
         self._at_eof = False
 
         self._in_use = False
+
+    @property
+    def buffer_limit(self):
+        return self._buffer_limit
 
     def _check_in_use(self):
         """在开始新的读取前检查是否存在并发读取。
@@ -65,19 +72,45 @@ class StreamIO:
     def _advance_pos(self, pos: int):
         """推进读取位置，并按需回收已经消费的缓冲区。
 
-        当累计消费达到 1024 字节时，直接删除缓冲区前缀；当刚好读到缓冲区
+        当累计消费达到 ``buffer_limit`` 字节时，直接删除缓冲区前缀；当刚好读到缓冲区
         末尾时，清空整个缓冲区，避免无界增长。
 
         :param pos: 本次消费的字节数。
         """
         self._pos += pos
-        if self._pos >= 1024:
+        if self._pos >= self._buffer_limit:
             del self._buffer[:self._pos]
             self._pos = 0
 
         elif self._pos == len(self._buffer) != 0:
             self._buffer = bytearray()
             self._pos = 0
+
+    async def _load_data(self, n: int = -1):
+        if n == -1:
+            buf = self._buffer
+            async for i in self._data_generator:
+                buf.extend(i)
+
+            self._at_eof = True
+            return True
+
+        if n < 0:
+            raise ValueError("Invalid n")
+
+        while len(self._buffer) < n:
+            if c := await anext(self._data_generator, None):
+                self._buffer.extend(c)
+            else:
+                self._at_eof = True
+                break
+
+        return len(self._buffer) >= n
+
+    def _consume(self, n: int) -> bytearray:
+        data = self._buffer[self._pos:self._pos + n]
+        self._advance_pos(n)
+        return data
 
     @property
     def at_eof(self):
@@ -89,7 +122,16 @@ class StreamIO:
         """当前是否有读取操作正在进行。"""
         return self._in_use
 
-    async def read_exactly(self, n: int) -> bytearray:
+    async def check_eof(self):
+        with self._use():
+            try:
+                self._buffer.extend(await anext(self._data_generator))
+            except StopAsyncIteration:
+                self._at_eof = True
+
+        return self._at_eof
+
+    async def read_exactly(self, n: int = 1) -> bytearray:
         """精确读取 ``n`` 个字节。
 
         如果底层流在凑满 ``n`` 字节之前结束，会抛出 :class:`EOFError`；
@@ -101,26 +143,15 @@ class StreamIO:
         :raises EOFError: 底层流提前结束。
         :raises RuntimeError: 存在并发读取。
         """
-        if n < 0:
-            raise ValueError("Invalid n")
-
         with self._use():
-            buf = self._buffer
+            ok = await self._load_data(n)
 
-            while len(buf) < n:
-                try:
-                    buf.extend(await anext(self._data_generator))
-                except StopAsyncIteration:
-                    self._at_eof = True
-                    raise EOFError() from None
+            if not ok:
+                raise EOFError() from None
 
-            data = buf[self._pos:self._pos + n]
+            return self._consume(n)
 
-            self._advance_pos(n)
-
-            return data
-
-    async def read(self, n: int) -> bytearray:
+    async def read(self, n: int = -1) -> bytearray:
         """最多读取 ``n`` 个字节。
 
         ``n=-1`` 时读取剩余全部数据；其他负数会抛出 :class:`ValueError`。
@@ -132,39 +163,9 @@ class StreamIO:
         :raises ValueError: ``n`` 是除 ``-1`` 以外的负数。
         :raises RuntimeError: 存在并发读取。
         """
-        if n < 0 and n != -1:
-            raise ValueError("Invalid n")
-
         with self._use():
-            buf = self._buffer
-
-            if n == -1:
-                while True:
-                    try:
-                        buf.extend(await anext(self._data_generator))
-                    except StopAsyncIteration:
-                        self._at_eof = True
-                        break
-
-                self._buffer = bytearray()
-                self._pos = 0
-
-                return buf
-
-            while len(buf) < n:
-                try:
-                    buf.extend(await anext(self._data_generator))
-                except StopAsyncIteration:
-                    # 读不满 n 字节，也直接返回
-                    self._at_eof = True
-                    self._buffer = bytearray()
-                    self._pos = 0
-                    return buf
-
-            data = buf[self._pos:self._pos + n]
-            self._advance_pos(n)
-            # 一定要在读取数据之后再 advance,不然一旦触发 compress 就会使数据被删除
-            return data
+            await self._load_data(n)
+            return self._consume(n)
 
     async def stream_elapsed(self):
         """先产出缓冲区中的剩余数据，再继续产出底层流的剩余分块。

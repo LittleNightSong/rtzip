@@ -1,5 +1,4 @@
 import datetime
-import itertools
 import re
 import unittest
 import zipfile
@@ -10,50 +9,13 @@ from typing import Literal
 import pyzipper
 
 from rtzip import RemoteZip, Context
-from rtzip.builtin_codecs import ppmd_handler
-from rtzip.builtin_sources import LocalFileSourceSync
+from rtzip.handlers import ppmd_handler
+from rtzip.sources import LocalFileSourceSync
 from rtzip.wzaes_backends import tgcrypto_c_lectr_impl
 
 ppmd_handler.handler_enable()
 
 tgcrypto_c_lectr_impl.install()
-
-
-def bytes_diff(a, b):
-    for x, y in zip(a, b):
-        yield x, y, x != y
-
-
-def show_diff(a, b, line_size=16):
-    for i, batch in enumerate(itertools.batched(bytes_diff(a, b), line_size)):
-        line_x = (k[0] for k in batch)
-        line_y = (k[1] for k in batch)
-        line_diff = [k[2] for k in batch]
-
-        has_diff = bool(any(line_diff))
-
-        if not has_diff:
-            continue
-
-        print(f'{i:<6}', end='')
-        for j, x in enumerate(line_x):
-            # color = colorama.Fore.RED if line_diff[j] else colorama.Fore.WHITE
-            # print(f'{color}{hex(x):>04}', end=' ')
-            print(f'{hex(x):>04}', end=' ')
-
-        print('\n      ', end='')
-
-        for j, y in enumerate(line_y):
-            if line_diff[j]:
-                # print(f'{colorama.Fore.GREEN}{hex(y):>04}', end=' ')
-                print(f'{hex(y):>04}', end=' ')
-            else:
-                # print(colorama.Fore.WHITE, '-' * 4, end=' ', sep='')
-                print('-' * 4, end=' ', sep='')
-
-        print()
-        # print(colorama.Fore.RESET)
-
 
 project = Path(__file__).parent.parent
 samples = project / 'samples'

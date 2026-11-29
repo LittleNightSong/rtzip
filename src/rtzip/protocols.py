@@ -8,6 +8,12 @@
 import typing
 from typing import AsyncGenerator
 
+BinaryData = bytes | bytearray | memoryview
+"""ZIP 读取流程中传递的二进制数据类型。"""
+
+BinaryStream = AsyncGenerator[BinaryData, None]
+"""异步二进制数据流。"""
+
 
 class DataSource(typing.Protocol):
     """随机访问二进制数据源需要实现的协议。
@@ -18,15 +24,14 @@ class DataSource(typing.Protocol):
 
     实现方需要注意：
 
-    * ``read_range`` 和 ``read_range_stream`` 必须返回**恰好** ``length``
-      字节；长度不足时应抛出异常，而不是静默返回较短的数据。
+    * ``read_range`` 和 ``read_range_stream`` 应返回准确长度的数据，除非已经达到数据末尾
     * ``read_range_stream`` 是同步方法，返回异步生成器/异步迭代器；调用
       时不要 ``await`` 这个方法本身。
     * 异步读取方法会在事件循环中执行，底层若使用阻塞 I/O，应考虑自行
       放到线程池中，避免阻塞其他协程。
     """
 
-    async def read_range(self, offset, length, /) -> bytes | bytearray | memoryview:
+    async def read_range(self, offset, length, /) -> BinaryData:
         """读取指定的一段数据。
 
         :param offset: 数据起始偏移量，从 0 开始。
@@ -35,7 +40,7 @@ class DataSource(typing.Protocol):
         :raises Exception: 数据源无法提供足够数据时应抛出异常。
         """
 
-    def read_range_stream(self, offset, length, /) -> AsyncGenerator[bytes | bytearray | memoryview, None]:
+    def read_range_stream(self, offset, length, /) -> BinaryStream:
         """以异步流的方式读取指定的一段数据。
 
         返回一个异步生成器（或实现 ``__aiter__``/``__anext__`` 的异步

@@ -81,6 +81,10 @@ class Context:
     read_size_max_overflow_percent: int | float | None = None
     """读取时最大允许超出元数据声明的字节数占比。"""
 
+    # AES256 Options
+    aes256_check_hmac: bool = True
+    """校验被 WinZip AES 加密的文件"""
+
     # Extras
     extras: dict = dataclasses.field(default_factory=dict)
     """额外的配置项。"""

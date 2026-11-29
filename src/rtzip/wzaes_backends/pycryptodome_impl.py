@@ -75,9 +75,9 @@ class PyCryptodomeAESCipher:
 
 
 def install(override: bool = False):
-    """向 :mod:`rtzip.wz_aes` 注册 PyCryptodome 的 PBKDF2 和 AES 实现。
+    """向 :mod:`rtzip.aes256_support` 注册 PyCryptodome 的 PBKDF2 和 AES 实现。
 
     :param override: 是否覆盖已注册的 WinZip AES 算法处理器。
     """
-    from rtzip.wz_aes import install
+    from rtzip.aes256_support import install
     install(pbkdf2_hmac_pycryptodome, PyCryptodomeAESCipher, override=override)

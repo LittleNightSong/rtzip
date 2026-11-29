@@ -17,13 +17,10 @@
 """
 
 from .algorithm_register import algorithm_handler, get_algorithm_handler
-from .errors import *
-from .structs import EOCD, Zip64EOCD, CDEntry, LocalFileHeader
-from .lowlevel_remotezip import LowLevelRemoteZip
-from .remotezip import RemoteZip
-from .protocols import DataSource
-
-from . import builtin_codecs
-from . import builtin_sources
 from .context import Context
-# from . import safety_wrappers
+from .errors import *
+from .lowlevel_remotezip import LowLevelRemoteZip
+from .protocols import DataSource
+from .remotezip import RemoteZip
+from .sources import *
+from .structs import EOCD, Zip64EOCD, CDEntry, LocalFileHeader

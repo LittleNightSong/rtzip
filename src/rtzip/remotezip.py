@@ -8,7 +8,7 @@
 import dataclasses
 import datetime
 from fnmatch import fnmatch
-from typing import AsyncGenerator, Callable, Generator
+from typing import Callable, Generator
 
 from . import structs as _structs
 from .algorithm_register import is_algorithm_handler_available, get_algorithm_handler
@@ -17,7 +17,7 @@ from .errors import UnsupportedAlgorithmError, BadZipError
 from .lowlevel_remotezip import LowLevelRemoteZip
 from .path_methods import normpath
 from .path_methods import normpath as _normpath
-from .protocols import DataSource
+from .protocols import DataSource, BinaryStream
 from .structs import CDEntry, LocalFileHeader
 
 
@@ -76,7 +76,7 @@ def match_handler_for(entry: CDEntry, header: LocalFileHeader, ctx: Context):
         """
         if entry.is_encrypted and entry.algorithm != 99:
             # Zip Crypto
-            from .zip_crypto import zipcrypto_wrapper
+            from .zipcrypto_support import zipcrypto_wrapper
             wrapper = zipcrypto_wrapper(stream, header.crc32, ctx.pwd)
             return get_algorithm_handler(entry.algorithm)(wrapper, entry, header, ctx)
 
@@ -86,13 +86,6 @@ def match_handler_for(entry: CDEntry, header: LocalFileHeader, ctx: Context):
             return wrapper(stream, entry, header, ctx)
 
     return handler
-
-
-type BinaryData = bytes | bytearray | memoryview
-"""ZIP 读取流程中传递的二进制数据类型。"""
-
-type BinaryStream = AsyncGenerator[BinaryData, None]
-"""异步二进制数据流。"""
 
 
 @dataclasses.dataclass(slots=True, kw_only=True, frozen=True)
@@ -145,7 +138,6 @@ class FileInfo:
     flags: int
 
     raw_entry: CDEntry
-    _parsed_extra: dict[int, bytes] | None = None
 
     @property
     def extra_fields(self):
@@ -153,10 +145,7 @@ class FileInfo:
 
         :return: 扩展字段字典；首次访问后会缓存在对象上。
         """
-        if self._parsed_extra is None:
-            object.__setattr__(self, '_parsed_extra', _structs.parse_extra_fields(self.original_extra))
-
-        return self._parsed_extra
+        return self.raw_entry.extra_fields
 
     @property
     def is_dir(self):
@@ -179,14 +168,11 @@ class FileInfo:
     def from_entry(
             cls,
             e: CDEntry, *,
-            parse_extra: bool = False,
             normpath: bool = True
     ) -> 'FileInfo':
         """从中央目录条目创建 :class:`FileInfo`。
 
         :param e: 原始中央目录条目。
-        :param parse_extra: 是否立即解析扩展字段；为 ``False`` 时延迟到首次
-            访问 :attr:`extra_fields`。
         :param normpath: 是否规范化文件名；目录条目会自动补末尾 ``/``。
         :return: 新的 :class:`FileInfo` 实例。
         """
@@ -217,7 +203,7 @@ class FileInfo:
 
             flags=e.flags,
 
-            raw_entry=e, _parsed_extra=e.extra_fields if parse_extra else None
+            raw_entry=e
         )
 
 
@@ -407,6 +393,7 @@ class RemoteZip:
         """流式读取并解压一个文件。
 
         不会把完整文件加载进内存；每个分块由数据源和解压器决定大小。
+        不自动校验 CRC
 
         :param filename: 压缩包内的文件名（会自动规范化）。
         :param context: 本次读取的上下文；会覆盖实例级上下文中的显式设置。
@@ -449,9 +436,7 @@ class RemoteZip:
     async def read(self, filename: bytes, context: Context | None = None) -> bytearray | memoryview | bytes:
         """把文件完整读取并解压到内存。
 
-        该方法会先解析本地文件头，再根据头部大小一次性构造数据流；适合较小
-        的文件。当前实现不会用解压后的内容重新计算 CRC32，也不会校验解压后
-        总大小，除非调用方另行检查。
+        不自动校验 CRC
 
         :param filename: 压缩包内的文件名（会自动规范化）。
         :param context: 本次读取的上下文；会覆盖实例级上下文中的显式设置。
@@ -466,19 +451,30 @@ class RemoteZip:
         return buf
 
     def listdir(self, path: bytes) -> list[bytes]:
-        """列出以指定目录为前缀的所有条目名。
-
-        实现基于字符串前缀，因此结果是**递归的**，会包含子目录中的文件，
-        而不只是直接子项；目录条目自身会被排除。
+        """列出以指定目录为前缀的所有条目的文件名。
 
         :param path: 目录路径（会自动规范化为以 ``/`` 结尾）。
         :return: 匹配的条目名列表。
         """
         path = normpath(path, is_dir=True)
+
+        if not path:
+            return [
+                i
+                for i in map(lambda x: x.removesuffix(b'/'), self.namelist)
+                if i.count(b'/') == 0
+            ]
+
+        count = path.count(b'/')  # 中间的 n 个 / 加上尾部的一个 /
+        lp = len(path)
         return [
-            i
-            for i in self.namelist
-            if i.startswith(path) and i != path  # 确保不会包含目录本身
+            i[lp:]  # 移除目录前缀
+            for i in map(lambda x: x.removesuffix(b'/'), self.namelist)
+            if (
+                    i.startswith(path)  # 处于这个目录下（不处理 .. 相对路径）
+                    and i != path  # 防止目录本身被包含
+                    and i.count(b'/') == count  # 检查目录层级一致
+            )
         ]
 
     def listdir_info(self, path: bytes) -> list[FileInfo]:
@@ -490,10 +486,24 @@ class RemoteZip:
         :return: 匹配的 :class:`FileInfo` 列表。
         """
         path = normpath(path, is_dir=True)
+
+        if not path:
+            return [
+                i
+                for i in self.infolist
+                if i.filename.count(b'/') < 2
+            ]
+
+        count = path.count(b'/')
+
         return [
             i
             for i in self.infolist
-            if i.filename.startswith(path) and i.filename != path
+            if (
+                i.filename.startswith(path)
+                and i.filename != path
+                and i.filename.removesuffix(b'/').count(b'/') == count
+            )
         ]
 
     def exists(self, path: bytes) -> bool:

@@ -548,22 +548,27 @@ class CDEntry:
     def is_folder(self):
         """该条目是否表示目录。
 
-        该判断依赖外部文件属性，而不是文件名末尾的 ``/``；对于属性缺失或
-        主机系统不受支持的条目，可能抛出 :class:`ValueError`。
+        首先基于外部文件属性判断，失败后回退到基于文件名末尾是否有 ``/`` 推断
 
         :return: 是否为目录。
         """
-        return self.os_external_attrs.is_folder
+        try:
+            return self.os_external_attrs.is_folder
+        except ValueError:
+            return self.filename.startswith(b'/')
 
     @property
     def is_zip64(self):
         """是否需要 ZIP64 扩展才能获得完整大小信息。
 
-        这里只检查压缩后大小和解压后大小是否为哨兵值，不检查偏移量或分卷号。
-
         :return: 是否包含 ZIP64 大小字段。
         """
-        return self.compress_size == 0xFFFFFFFF or self.original_size == 0xFFFFFFFF
+        return (
+                self.compress_size == 0xFFFFFFFF
+                or self.original_size == 0xFFFFFFFF
+                or self.local_header_offset == 0xFFFFFFFF
+                or self.disk_id == 0xFFFF
+        )
 
     @property
     def has_data_descriptor(self):

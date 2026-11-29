@@ -1,12 +1,12 @@
 import unittest
 
-from rtzip import RemoteZip, builtin_sources
+from rtzip import RemoteZip, sources
 from rtzip import Zip64EOCD
 
 
 class Zip64Test(unittest.IsolatedAsyncioTestCase):
     async def test_offset_overflow(self):
-        src = builtin_sources.LocalFileSourceSync('./samples/zip64_offset_overflow.zip')
+        src = sources.LocalFileSourceSync('./samples/zip64_offset_overflow.zip')
 
         async with RemoteZip(src) as rz:
             with self.subTest(msg="Check header offset"):
@@ -21,7 +21,7 @@ class Zip64Test(unittest.IsolatedAsyncioTestCase):
     #     # self.assertEqual(rz)
 
     async def test_one_big_file(self):
-        src = builtin_sources.LocalFileSourceSync('./samples/zip64_one_big_file.zip')
+        src = sources.LocalFileSourceSync('./samples/zip64_one_big_file.zip')
 
         async with RemoteZip(src) as rz:
             self.assertIsInstance(rz.eocd, Zip64EOCD, "没有获取 Zip64EOCD")

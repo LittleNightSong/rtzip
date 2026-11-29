@@ -121,5 +121,5 @@ def install():
         stacklevel=2
     )
 
-    from rtzip.wz_aes import install
+    from rtzip.aes256_support import install
     install(pbkdf2_hmac_impl, CryptographyAESCipher)

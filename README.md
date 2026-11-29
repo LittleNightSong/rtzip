@@ -51,29 +51,29 @@ uv add rtzip
 import asyncio
 
 from rtzip import RemoteZip
-from rtzip.builtin_sources import LocalFileSourceSync
+from rtzip.sources import LocalFileSourceSync
 
 
 async def main():
-    source = LocalFileSourceSync("example.zip")
+  source = LocalFileSourceSync("example.zip")
 
-    # open() 是异步类方法，会完成 EOCD 和中央目录的初始化
-    rz = await RemoteZip.open(source)
+  # open() 是异步类方法，会完成 EOCD 和中央目录的初始化
+  rz = await RemoteZip.open(source)
 
-    # 元数据查询是同步的
-    print(rz.namelist)
-    print(rz.total_files)
-    print(rz.original_size(b"docs/readme.txt"))
+  # 元数据查询是同步的
+  print(rz.namelist)
+  print(rz.total_files)
+  print(rz.original_size(b"docs/readme.txt"))
 
-    # 内容读取是异步的
-    data = await rz.read(b"docs/readme.txt")
-    print(data.decode("utf-8"))
+  # 内容读取是异步的
+  data = await rz.read(b"docs/readme.txt")
+  print(data.decode("utf-8"))
 
-    # 流式读取，适合大文件
-    async for chunk in rz.stream(b"docs/readme.txt"):
-        print(len(chunk))
+  # 流式读取，适合大文件
+  async for chunk in rz.stream(b"docs/readme.txt"):
+    print(len(chunk))
 
-    await rz.close_source()
+  await rz.close_source()
 
 
 asyncio.run(main())
@@ -389,28 +389,28 @@ cryptography_impl.install()
 可以只替换 PBKDF2 或 AES 解密器中的一个：
 
 ```python
-from rtzip.wz_aes import aes_cipher_implement, pbkdf2_hmac_implement
+from rtzip.aes256_support import aes_cipher_implement, pbkdf2_hmac_implement
 
 
 @pbkdf2_hmac_implement
 def my_pbkdf2(pwd: bytes, length: int, salt: bytes, iterations: int) -> bytes:
-    ...
+  ...
 
 
 @aes_cipher_implement
 class MyAESCipher:
-    @classmethod
-    def get_cipher(cls, enc_key: bytes):
-        ...
+  @classmethod
+  def get_cipher(cls, enc_key: bytes):
+    ...
 
-    def update(self, encrypted_data: bytes) -> bytes:
-        ...
+  def update(self, encrypted_data: bytes) -> bytes:
+    ...
 
-    def finalize(self) -> bytes:
-        ...
+  def finalize(self) -> bytes:
+    ...
 
 
-from rtzip.wz_aes import install
+from rtzip.aes256_support import install
 
 install()  # 注册算法 99 处理器；不会覆盖已有的 PBKDF2/AES 实现
 ```
@@ -435,7 +435,7 @@ install()  # 注册算法 99 处理器；不会覆盖已有的 PBKDF2/AES 实现
 
 ```python
 import pyppmd  # 必须在 rtzip 导入前，或在之后手动启用
-from rtzip.builtin_codecs import ppmd_handler
+from rtzip.handlers import ppmd_handler
 
 ppmd_handler.handler_enable()
 

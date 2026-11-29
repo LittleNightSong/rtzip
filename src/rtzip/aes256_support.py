@@ -19,13 +19,12 @@ import dataclasses
 import hashlib
 import hmac
 import struct
-from typing import Protocol, Annotated, runtime_checkable
+from typing import Protocol, runtime_checkable
 
-from . import BadWinzipAESData, HMACError
 from .algorithm_register import algorithm_handler, is_algorithm_handler_available, get_algorithm_handler
-from .errors import UnsupportedAlgorithmError, WrongPasswordError
+from .context import Context
+from .errors import UnsupportedAlgorithmError, WrongPasswordError, BadWinzipAESData, HMACError
 from .stream_io import StreamIO
-
 
 AES_KEY_LEN_MAP = (None, 16, 24, 32)
 """AES 强度（1/2/3）对应的密钥长度（字节）。"""
@@ -80,7 +79,12 @@ class AESExtraData:
         :param data: ``0x9901`` 扩展字段的数据部分。
         :return: :class:`AESExtraData` 实例。
         """
-        return cls(*cls.__STRUCT__.unpack(data))
+        data = memoryview(data)
+        self = cls(*cls.__STRUCT__.unpack_from(data))
+        if self.vendor_version == 3:
+            self.mac_length = int.from_bytes(data[6:7], byteorder='little')
+
+        return self
 
 
 # 这些方法要求用户在初始化的时候设置，否则无法解密
@@ -246,7 +250,8 @@ async def zip_aes_stream_decryptor(
         io: StreamIO,
         compress_size: int,
         aes_extra: AESExtraData,
-        raw_aes_extra: bytes | bytearray | memoryview, pwd: bytes, /
+        pwd: bytes, ctx: Context,
+        /
 ):
     """解密一个 WinZip AES 数据流并校验 HMAC。
 
@@ -257,26 +262,15 @@ async def zip_aes_stream_decryptor(
     :param io: 包装了条目数据的 :class:`rtzip.stream_io.StreamIO`。
     :param compress_size: 中央目录记录的压缩后大小。
     :param aes_extra: 已解析的 :class:`AESExtraData`。
-    :param raw_aes_extra: ``0x9901`` 扩展字段的原始字节。
     :param pwd: 用户密码。
+    :param ctx: 上下文信息 :class:`Context`
     :return: 产生解压前明文数据块的异步生成器。
     :raises BadWinzipAESData: 长度信息不合法或数据流末尾存在多余数据。
     :raises WrongPasswordError: 未提供密码或密码校验失败。
     :raises HMACError: 数据完整性校验失败。
     """
-    # print(aes_extra)
-    # print(raw_aes_extra, len(raw_aes_extra), aes_extra.__cstruct__.size)
 
-    mac_length = 10
-
-    if aes_extra.vendor_version == 3:
-        offset = aes_extra.__STRUCT__.size
-        mac_length = int.from_bytes(
-            raw_aes_extra[offset:offset + 2], 'little'
-        )
-
-    aes_extra.mac_length = mac_length
-
+    mac_length = aes_extra.mac_length
     key_len, salt_len = aes_extra.lengths_key_salt
 
     enc_header_len = salt_len + 2
@@ -320,22 +314,23 @@ async def zip_aes_stream_decryptor(
     cipher = CipherWrapper(c, h)
 
     size = 0
-    buf = bytearray()
+    given_hmac: bytearray | None = None
+
     stream = io.stream_elapsed()
     async for chunk in stream:  # 开始遍历真正的数据
         size += len(chunk)  # 累计大小
 
-        if size <= encrypted_data_len:  # 目前接受的数据还不满
+        if size < encrypted_data_len:  # 目前接受的数据还不超过
             # 正常迭代、解密和更新校验值
             yield cipher(chunk)
-        else:  # 发现已接收大小超过了期望接受的大小
-            pos = encrypted_data_len - size
+        elif size == encrypted_data_len:  # 恰好等于，直接跳出
+            break
+        else:  # 已接收大小超过了预期大小
+            pos = encrypted_data_len - size  # 这应该是一个负索引
 
             yield cipher(chunk[:pos])
-            buf.extend(chunk[pos:])
-            # 把剩余数据放进 buffer
-            # 某些极端情况下可能会产生紧跟其后的 MAC 差几个字节的问题
-            # 我们需要在后面把数据补上
+            given_hmac = chunk[pos:]  # 先把多出来的数据放进 given_hmac 里面
+            # 它的长度也许还不够 mac_length
             break
 
     await stream.aclose()
@@ -344,16 +339,19 @@ async def zip_aes_stream_decryptor(
         yield x
 
     # 补齐 MAC 数据
-    if len(buf) < mac_length:
-        buf.extend(await io.read_exactly(mac_length - len(buf)))  # 只读取必要的几字节，不能相信数据一定只剩下这些字节没有读了
+    if given_hmac is None:  # 恰好读到了文件数据流的结尾，主动获取 hmac
+        given_hmac = await io.read_exactly(mac_length)
+    elif len(given_hmac) < mac_length:  # 有部分数据但不全
+        given_hmac = await io.read_exactly(mac_length - len(given_hmac))
+    elif len(given_hmac) > mac_length:  # 超过了，有问题，报错
+        raise BadWinzipAESData("Extra data at end of the stream.")
 
-    # print(f"Elpasted Size: {len(buf)}")
+    if ctx.aes256_check_hmac:  # 实现控制标志
+        digest = h.digest()[:mac_length]  # 提取数据的 HMAC 校验值
+        if not hmac.compare_digest(digest, given_hmac):  # 比较
+            raise HMACError('HMAC mismatch')
 
-    digest = h.digest()[:mac_length]  # 提取数据的 HMAC 校验值
-    if not hmac.compare_digest(digest, buf):  # 比较
-        raise HMACError('HMAC mismatch')
-
-    if await io.read(1):
+    if not await io.check_eof():
         raise BadWinzipAESData("Extra data at end of the stream.")
 
 
@@ -365,6 +363,7 @@ def _assert(conn, error_msg):
     """
     if not conn:
         raise ValueError(error_msg)
+
 
 def zip_aes_wrapper(raw_data, entry, header, ctx, /):
     """WinZip AES 条目的算法处理器。
@@ -401,7 +400,12 @@ def zip_aes_wrapper(raw_data, entry, header, ctx, /):
         raise UnsupportedAlgorithmError(algorithm)
 
     return get_algorithm_handler(algorithm)(
-        zip_aes_stream_decryptor(StreamIO(raw_data), entry.compress_size, aes_extra, raw_aes_extra, ctx.pwd),
+        zip_aes_stream_decryptor(
+            StreamIO(raw_data),
+            entry.compress_size,
+            aes_extra,
+            ctx.pwd, ctx
+        ),
         entry, header, ctx
     )
 

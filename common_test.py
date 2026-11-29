@@ -10,7 +10,7 @@ from niquests import AsyncSession
 from rich import print
 
 from rtzip import RemoteZip, DataSource
-from rtzip.builtin_sources import LocalFileSourceSync
+from rtzip.sources import LocalFileSourceSync
 from rtzip.context import Context
 from rtzip.wzaes_backends import tgcrypto_c_lectr_impl
 
