@@ -234,7 +234,7 @@ class LowLevelRemoteZip:
         # print("Dict", dir(header))
 
         if header.total_size > 94:
-            _ = await self._read_range(offset + 64, header.extra_len + header.filename_len - 64)
+            _ = await self._read_range(offset + 94, header.total_size - 94)
             buffer = bytes(buffer) + _
 
         header.fix_missing(buffer, 30)
