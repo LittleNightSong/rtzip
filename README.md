@@ -511,12 +511,12 @@ from rtzip.lowlevel_remotezip import LowLevelRemoteZip
 low = LowLevelRemoteZip(source)
 
 eocd = await low.scan_eocd(
-    initial_chunk_size=256,
-    max_retry=4,
-    retry_factor=2,
+  initial_chunk_size=256,
+  max_retry=4,
+  retry_factor=2,
 )
 
-entries = await low.list_central_directory_in(eocd.cd_offset, eocd.cd_size)
+entries = await low.list_central_directory_in(eocd.offset, eocd.size)
 
 header, data_after = await low.parse_header_at(entries[0].local_header_offset)
 ```
@@ -543,7 +543,7 @@ header, data_after = await low.parse_header_at(entries[0].local_header_offset)
 | `BadZipError`               | ZIP 结构不合法或字段矛盾        |
 | `WinzipAESError`            | WinZip AES 错误基类             |
 | `BadWinzipAESData`          | AES 数据布局或长度不合法        |
-| `HMACError`                 | AES 数据 HMAC 校验失败          |
+| `ValidateFail`                 | 数据校验失败         |
 | `NotEnoughDataError`        | 数据源返回的数据不足            |
 
 ```python
