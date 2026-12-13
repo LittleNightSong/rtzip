@@ -10,23 +10,23 @@ class EOCD:
     当启用 ZIP64 时，本结构中的关键字段可能被置为 ``0xFFFF`` 或
     ``0xFFFFFFFF``，此时应改用 :class:`Zip64EOCD`。
 
-    :ivar cur_volumn: 当前分卷编号。
-    :ivar total_volumns: 中央目录所在的分卷编号。
+    :ivar disk_num: 当前分卷编号。
+    :ivar cd_disk: 中央目录所在的分卷编号。
     :ivar disk_entries: 当前分卷包含的条目数量。
     :ivar total_entries: 压缩包包含的条目总数。
-    :ivar size: 中央目录大小（字节数）。
-    :ivar offset: 中央目录的起始偏移量。
+    :ivar cd_size: 中央目录大小（字节数）。
+    :ivar cd_offset: 中央目录的起始偏移量。
     :ivar comment_length: ZIP 注释长度；注释紧跟在 EOCD 之后。
     """
     __STRUCT__ = struct.Struct("<HHHHIIH")
     # Struct Size: 34
 
-    cur_volumn: int
-    total_volumns: int
+    disk_num: int
+    cd_disk: int
     disk_entries: int
     total_entries: int
-    size: int
-    offset: int
+    cd_size: int
+    cd_offset: int
     comment_length: int
 
     @classmethod
@@ -77,6 +77,23 @@ class Zip64EOCD:
 
     header_size = 52
     """ZIP64 EOCD 固定部分的字节数（不含签名和扩展数据）。"""
+
+    @property
+    def host_os_made_by(self) -> int:
+        """创建者使用的主机系统编号。
+
+        :return: 高字节值，常见取值见 :class:`rtzip.zipcore.const.ZipHostOS`。
+        """
+        return (self.version_made_by >> 8) & 0xFF
+
+    @property
+    def zip_ver_made_by(self) -> tuple[int, int]:
+        """创建者使用的 ZIP 规范版本。
+
+        :return: ``(主版本, 次版本)``，例如 ``(4, 5)`` 表示 4.5。
+        """
+        zip_ver = (self.version_made_by & 0xFF)
+        return zip_ver // 10, zip_ver % 10
 
     @property
     def extra_length(self):

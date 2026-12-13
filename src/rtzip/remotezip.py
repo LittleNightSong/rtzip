@@ -236,9 +236,8 @@ class RemoteZip:
             max_retry=ctx.eocd_scan_max_retry,
             retry_factor=ctx.eocd_scan_retry_factor,
         )
-        eocd.raise_for_strong_encryption()
         self._raw_cd = await self._low.list_central_directory_in(
-            eocd.offset, eocd.size,
+            eocd.cd_offset, eocd.cd_size,
         )
 
     async def close_source(self):
