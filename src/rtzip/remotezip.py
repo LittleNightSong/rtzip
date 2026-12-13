@@ -332,6 +332,17 @@ class RemoteZip:
 
         handler = match_handler_for(entry, header, ctx)
 
+        if ctx.read_validate_crc:
+            from .safety_wrappers import crc_validate_wrapper
+            if entry.algorithm == 99:
+                from .zipcore.aes256_support import AESExtraData
+                aes_extra = AESExtraData.unpack(entry.get_extra_field(0x9901))
+                if aes_extra.vendor_version != 2:
+                    raw_stream = crc_validate_wrapper(raw_stream, entry.crc32)
+                # else: AE-2 不提供 CRC 值
+            else:
+                raw_stream = crc_validate_wrapper(raw_stream, entry.crc32)
+
         async for i in handler(raw_stream):
             yield i
 

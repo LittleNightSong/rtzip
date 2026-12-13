@@ -50,3 +50,22 @@ def guard_overflow_size_percent(gen: AsyncGenerator, expected_size: int, percent
     :return: 包装后的异步生成器。
     """
     return guard_max_size(gen, expected_size * (percent + 1))
+
+
+async def crc_validate_wrapper(gen: AsyncGenerator, crc32: int):
+    """校验数据流的 CRC 值
+
+    :param gen: 异步数据流
+    :param crc32: 预期校验值
+    :return: 包装后的一步生成器
+    """
+
+    import zlib
+    crc = 0
+
+    async for i in gen:
+        crc = zlib.crc32(i, crc)
+        yield i
+
+    if crc != crc32:
+        raise

@@ -71,6 +71,8 @@ class Context:
     """当一次拉取失败时候重设分块大小乘以的系数。"""
 
     # Read Action
+    read_validate_crc: bool = False
+    """读取时自动校验文件的 CRC 值"""
     read_validate_header_and_entry: bool = False
     """读取时对本地文件头和中央目录入口对象进行交叉验证。"""
     read_size_max: int | None = None
