@@ -86,11 +86,15 @@ class StreamIO:
             self._buffer = bytearray()
             self._pos = 0
 
+    @property
+    def available(self) -> int:
+        """缓冲区中尚未消费的字节数。"""
+        return len(self._buffer) - self._pos
+
     async def _load_data(self, n: int = -1):
         if n == -1:
-            buf = self._buffer
             async for i in self._data_generator:
-                buf.extend(i)
+                self._buffer.extend(i)
 
             self._at_eof = True
             return True
@@ -98,16 +102,20 @@ class StreamIO:
         if n < 0:
             raise ValueError("Invalid n")
 
-        while len(self._buffer) < n:
-            if c := await anext(self._data_generator, None):
-                self._buffer.extend(c)
-            else:
+        sentinel = object()
+        while self.available < n:
+            chunk = await anext(self._data_generator, sentinel)
+            if chunk is sentinel:
                 self._at_eof = True
                 break
+            if chunk:
+                self._buffer.extend(chunk)
 
-        return len(self._buffer) >= n
+        return self.available >= n
 
     def _consume(self, n: int) -> bytearray:
+        if n < 0:
+            n = self.available
         data = self._buffer[self._pos:self._pos + n]
         self._advance_pos(n)
         return data
