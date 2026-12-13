@@ -295,6 +295,8 @@ class RemoteZip:
         ctx = (self.context | context) if context else self.context
         info = self.info(filename)
         entry = info.origin_entry
+        entry.raise_for_strong_encryption()
+
         header, data_after = await self._low.parse_header_at(info.header_offset)
         header.fix_data_descriptor(entry)
 
