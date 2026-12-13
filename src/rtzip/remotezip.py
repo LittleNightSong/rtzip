@@ -4,6 +4,7 @@
 为入口的异步 API：初始化时一次性读取 EOCD 和中央目录，之后可以同步查询
 元数据，异步读取指定条目的内容。文件内容不会被缓存。
 """
+import codecs
 from fnmatch import fnmatch
 from typing import Callable, Generator
 
@@ -583,7 +584,8 @@ class RemoteZip:
         :param context: 本次读取的上下文。
         :return: 解码后的文本。
         """
-        return (await self.read(filename, context)).decode(encoding, errors=errors)
+        data = await self.read(filename, context)
+        return codecs.decode(data, encoding, errors)
 
     def rglob(self, pattern: bytes) -> Generator[bytes, None, None]:
         """按 ``fnmatch`` 模式匹配规范化文件名。

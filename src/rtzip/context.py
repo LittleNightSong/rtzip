@@ -51,7 +51,6 @@ class Context:
         的分块大小；当前高层 API 尚未接入。
     :ivar eocd_scan_max_retry: 预留：扫描 EOCD 时允许的最大尝试次数。
     :ivar eocd_scan_retry_factor: 预留：每次扩大扫描分块时使用的系数。
-    :ivar eocd_scan_use_cache: 预留：是否复用实例上已经取得的 EOCD 缓存。
     :ivar read_validate_header_and_entry: 读取时是否把本地文件头与中央目录
         条目做交叉校验。
     :ivar read_size_max: 预留：读取时允许的最大解压后字节数。

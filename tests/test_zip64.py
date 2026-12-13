@@ -1,7 +1,6 @@
 import unittest
 
-from rtzip import RemoteZip, sources
-from rtzip import Zip64EOCD
+from rtzip import RemoteZip, sources, Zip64EOCD
 
 ZIP64_CHUNK_SIZES = (64, 128, 512, 1024, 8192, 65536)
 
