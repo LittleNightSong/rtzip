@@ -229,6 +229,7 @@ class RemoteZip:
         :return: ``None``。
         """
         ctx = self.context
+        await self.setup_source()
         self._raw_eocd = eocd = await self._low.scan_eocd(
             initial_chunk_size=ctx.eocd_scan_initial_chunk_size,
             max_retry=ctx.eocd_scan_max_retry,
@@ -237,7 +238,6 @@ class RemoteZip:
         self._raw_cd = await self._low.list_central_directory_in(
             eocd.cd_offset, eocd.cd_size,
         )
-        await self.setup_source()
 
     async def close_source(self):
         """关闭底层数据源。"""
@@ -307,7 +307,7 @@ class RemoteZip:
                 info.header_offset + header.struct_size,
                 header.compress_size,
             )
-            raw_stream = self._low.source.read_range_stream(start, length)
+            raw_stream = self._low.source.read_range_stream_exactly(start, length)
 
         if max_size := ctx.read_size_max:
             from .safety_wrappers import guard_max_size

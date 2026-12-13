@@ -1,8 +1,9 @@
 """远程 ZIP 数据源协议。
 
 ``rtzip`` 不绑定具体的存储或网络实现，只要求调用方提供一个符合
-:class:`DataSource` 的对象。数据源负责按字节区间读取数据，并保证返回的
-数据长度与请求长度一致；ZIP 结构解析由 :class:`rtzip.RemoteZip` 完成。
+:class:`DataSource` 的对象。数据源负责按字节区间读取数据：精确读取方法
+必须返回请求长度的数据，宽松读取方法则允许在数据末尾提前结束；ZIP 结构
+解析由 :class:`rtzip.RemoteZip` 完成。
 """
 
 import typing
@@ -19,19 +20,20 @@ class DataSource(typing.Protocol):
     """随机访问二进制数据源需要实现的协议。
 
     该协议是结构化的（structural typing）：不要求显式继承，只要实现了
-    下面五个方法即可传给 :class:`rtzip.RemoteZip`。所有区间读取都使用
+    下面六个方法即可传给 :class:`rtzip.RemoteZip`。所有区间读取都使用
     “起始偏移量 + 长度”的语义，偏移量从 0 开始。
 
     实现方需要注意：
 
-    * ``read_range`` 和 ``read_range_stream`` 应返回准确长度的数据，除非已经达到数据末尾
-    * ``read_range_stream`` 是同步方法，返回异步生成器/异步迭代器；调用
-      时不要 ``await`` 这个方法本身。
+    * ``read_range_exactly`` 和 ``read_range_stream_exactly`` 必须返回准确
+      长度的数据；``read_range`` 允许返回不超过 ``length`` 的数据。
+    * ``read_range_stream_exactly`` 是同步方法，返回异步生成器/异步迭代器；
+      调用时不要 ``await`` 这个方法本身。
     * 异步读取方法会在事件循环中执行，底层若使用阻塞 I/O，应考虑自行
       放到线程池中，避免阻塞其他协程。
     """
 
-    async def read_range(self, offset, length, /) -> BinaryData:
+    async def read_range_exactly(self, offset, length, /) -> BinaryData:
         """读取指定的一段数据。
 
         :param offset: 数据起始偏移量，从 0 开始。
@@ -40,7 +42,15 @@ class DataSource(typing.Protocol):
         :raises Exception: 数据源无法提供足够数据时应抛出异常。
         """
 
-    def read_range_stream(self, offset, length, /) -> BinaryStream:
+    async def read_range(self, offset, length, /) -> BinaryData:
+        """读取最长为某大小的一段数据
+
+        :param offset: 数据起始偏移量，从 0 开始
+        :param length: 最大返回的长度
+        :return: 长度不大于 ``length`` 的二进制数据
+        """
+
+    def read_range_stream_exactly(self, offset, length, /) -> BinaryStream:
         """以异步流的方式读取指定的一段数据。
 
         返回一个异步生成器（或实现 ``__aiter__``/``__anext__`` 的异步
@@ -49,6 +59,7 @@ class DataSource(typing.Protocol):
         :param offset: 数据起始偏移量，从 0 开始。
         :param length: 需要读取的字节数。
         :return: 产生二进制分块的异步生成器。
+        :raises Exception: 数据源在无法提供足够数据时应抛出异常
         """
 
     async def get_total_size(self) -> int:
@@ -63,7 +74,7 @@ class DataSource(typing.Protocol):
     async def setup(self):
         """初始化数据源。
 
-        :meth:`rtzip.RemoteZip.init` 在拉取完 EOCD 和中央目录后会调用该
+        :meth:`rtzip.RemoteZip.init` 在读取 EOCD 和中央目录之前调用该
         方法。默认实现为空操作，数据源可以在这里建立连接或准备会话。
 
         注意：``get_total_size`` 和区间读取可能在 ``setup`` 之前发生，因此

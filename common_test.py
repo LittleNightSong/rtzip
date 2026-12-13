@@ -47,10 +47,10 @@ class URLSource(DataSource):
             await resp.close()
             raise RuntimeError()
 
-    async def read_range(self, offset, length) -> bytes | bytearray | memoryview:
+    async def read_range_exactly(self, offset, length) -> bytes | bytearray | memoryview:
         return await (await self._request(offset, length)).content
 
-    async def read_range_stream(self, offset, length) -> AsyncGenerator[bytes | bytearray | memoryview, None]:
+    async def read_range_stream_exactly(self, offset, length) -> AsyncGenerator[bytes | bytearray | memoryview, None]:
         resp = await self._request(offset, length)
 
         gen = await resp.iter_content()

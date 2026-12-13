@@ -88,7 +88,7 @@ async with RemoteZip(LocalFileSourceSync("example.zip")) as rz:
 
 ### 使用远程数据源
 
-数据源只需实现五个方法。下面是一个基于 `httpx` 的 HTTP Range 示例；实际
+数据源只需实现六个方法。下面是一个基于 `httpx` 的 HTTP Range 示例；实际
 使用时请根据服务端能力处理重定向、鉴权和 `Content-Range` 校验。
 
 ```python
@@ -117,7 +117,7 @@ class HTTPRangeSource(DataSource):
         response.raise_for_status()
         return int(response.headers["Content-Length"])
 
-    async def read_range(self, offset: int, length: int, /) -> bytes:
+    async def read_range_exactly(self, offset: int, length: int, /) -> bytes:
         await self.setup()
         headers = {"Range": f"bytes={offset}-{offset + length - 1}"}
         response = await self._client.get(self.url, headers=headers)
@@ -129,9 +129,13 @@ class HTTPRangeSource(DataSource):
             raise RuntimeError(f"期望 {length} 字节，实际收到 {len(data)} 字节")
         return data
 
-    def read_range_stream(self, offset: int, length: int, /):
+    async def read_range(self, offset: int, length: int, /) -> bytes:
+        # 允许返回不足 length 字节的数据；这里直接复用精确读取
+        return await self.read_range_exactly(offset, length)
+
+    def read_range_stream_exactly(self, offset: int, length: int, /):
         async def generator():
-            data = await self.read_range(offset, length)
+            data = await self.read_range_exactly(offset, length)
             yield data
 
         return generator()
@@ -154,9 +158,11 @@ from typing import AsyncGenerator, Protocol
 
 
 class DataSource(Protocol):
+    async def read_range_exactly(self, offset, length, /) -> bytes | bytearray | memoryview: ...
+
     async def read_range(self, offset, length, /) -> bytes | bytearray | memoryview: ...
 
-    def read_range_stream(self, offset, length, /) -> AsyncGenerator[bytes, None]: ...
+    def read_range_stream_exactly(self, offset, length, /) -> AsyncGenerator[bytes, None]: ...
 
     async def get_total_size(self) -> int: ...
 
@@ -167,14 +173,16 @@ class DataSource(Protocol):
 
 约定：
 
-- 偏移量从 0 开始，区间语义为 `[offset, offset + length)`，任何需要返回数据的
-  方法应尽可能返回所需的数据，除非已经没有更多数据了。
-- `read_range_stream` **不是** `async def`，它同步返回一个异步生成器；调用
-  时不要 `await` 方法本身。
+- 偏移量从 0 开始，区间语义为 `[offset, offset + length)`。
+- `read_range_exactly` 与 `read_range_stream_exactly` 必须返回精确的
+  `length` 字节，数据不足时应抛出异常；`read_range` 是宽松版本，允许在
+  到达数据末尾时返回更短的结果。
+- `read_range_stream_exactly` **不是** `async def`，它同步返回一个异步生成器；
+  调用时不要 `await` 方法本身。
 - `get_total_size` 必须返回完整数据源大小，用于从尾部扫描 EOCD。
-- `setup` 在 `RemoteZip.init()` 拉取完中央目录后调用；`close` 应允许重复调用。
-  由于 `get_total_size` 和区间读取可能发生在 `setup` 之前，数据源应在这些
-  方法内部自行确保连接/会话已就绪。
+- `setup` 在 `RemoteZip.init()` 读取 EOCD 和中央目录之前调用；`close` 应允许
+  重复调用。由于 `get_total_size` 和区间读取可能发生在 `setup` 之前，数据源
+  应在这些方法内部自行确保连接/会话已就绪。
 - 若底层使用阻塞 I/O，请在数据源内部使用线程池，避免阻塞事件循环。
 
 ## 高层 API

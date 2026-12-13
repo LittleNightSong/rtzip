@@ -16,7 +16,7 @@ class LocalFileSourceTest(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(data)
 
             src = LocalFileSourceSync(path, chunk_size=5)
-            chunks = [c async for c in src.read_range_stream(1, 10)]
+            chunks = [c async for c in src.read_range_stream_exactly(1, 10)]
 
         self.assertEqual(b''.join(chunks), data[1:11])
         self.assertTrue(all(chunks), '读取区间末尾不应产生空分块')
@@ -27,7 +27,7 @@ class LocalFileSourceTest(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(b'abc')
 
             src = LocalFileSourceSync(path, chunk_size=2)
-            chunks = [c async for c in src.read_range_stream(1, 0)]
+            chunks = [c async for c in src.read_range_stream_exactly(1, 0)]
 
         self.assertEqual(chunks, [])
 
@@ -48,4 +48,4 @@ class LocalFileSourceTest(unittest.IsolatedAsyncioTestCase):
 
             src = LocalFileSourceSync(path, chunk_size=2)
             with self.assertRaises(NotEnoughDataError):
-                [c async for c in src.read_range_stream(0, 5)]
+                [c async for c in src.read_range_stream_exactly(0, 5)]

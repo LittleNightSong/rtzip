@@ -32,7 +32,7 @@ class LowLevelRemoteZip:
         :param length: 读取长度。
         :return: 数据源返回的二进制数据。
         """
-        return await self.source.read_range(offset, length)
+        return await self.source.read_range_exactly(offset, length)
 
     def _read_range_stream(self, offset, length):
         """获取数据源的区间流。
@@ -41,7 +41,7 @@ class LowLevelRemoteZip:
         :param length: 读取长度。
         :return: 异步生成器。
         """
-        return self.source.read_range_stream(offset, length)
+        return self.source.read_range_stream_exactly(offset, length)
 
     __slots__ = ['source']
 
