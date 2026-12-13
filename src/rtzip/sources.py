@@ -28,6 +28,8 @@ class LocalFileSourceSync(DataSource):
         :param chunk_size: 流式读取的分块大小，单位为字节。
         """
         self.file = file
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be a positive integer")
         self.fp = open(file, 'rb')
         self.chunk_size = chunk_size
 
@@ -44,27 +46,16 @@ class LocalFileSourceSync(DataSource):
         """
         self.fp.seek(offset)
         size = 0
-        while True:
-            elapsed = length - size
+        while size < length:
+            read_len = min(self.chunk_size, length - size)
+            data = self.fp.read(read_len)
 
-            if elapsed < self.chunk_size:
-                data = self.fp.read(elapsed)
-
-                if len(data) < elapsed:
-                    raise NotEnoughDataError(length, size + len(data))
-
-                yield data
-                return
-
-            else:
-                data = self.fp.read(self.chunk_size)
-
-                if len(data) < self.chunk_size:
-                    raise NotEnoughDataError(length, size + len(data))
-
-                yield data
+            if len(data) < read_len:
+                raise NotEnoughDataError(length, size + len(data))
 
             size += len(data)
+            if data:
+                yield data
 
     async def read_range(self, offset, length):
         """一次性读取文件中的指定区间。
