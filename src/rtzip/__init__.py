@@ -24,3 +24,5 @@ from .protocols import DataSource
 from .remotezip import RemoteZip
 from .sources import *
 from .structs import EOCD, Zip64EOCD, CDEntry, LocalFileHeader
+
+from . import handlers
