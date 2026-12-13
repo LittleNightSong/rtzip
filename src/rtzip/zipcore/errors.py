@@ -10,6 +10,10 @@ class ZipError(Exception):
     """``rtzip`` 所有异常的公共基类。"""
 
 
+class ValidateFail(ZipError):
+    """数据校验失败，通常意味着数据损坏或被篡改"""
+
+
 class UnsupportedAlgorithmError(ZipError):
     """请求的压缩算法没有注册对应的处理器。
 
@@ -39,10 +43,6 @@ class WinzipAESError(ZipError):
 
 class BadWinzipAESData(WinzipAESError):
     """WinZip AES 数据布局或长度信息不合法。"""
-
-
-class HMACError(WinzipAESError):
-    """WinZip AES 数据的 HMAC 认证失败，通常意味着数据损坏或被篡改。"""
 
 
 class NotEnoughDataError(BadZipError):

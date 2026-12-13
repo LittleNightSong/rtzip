@@ -1,6 +1,5 @@
 from .aes256_support import (
     AESDecryptor,
-    HMACError,
     PBKDF2_HMAC_FunctionType,
     zip_aes_wrapper, install as install_aes_support,
 )
