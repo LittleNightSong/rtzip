@@ -86,7 +86,7 @@ class TestAll(unittest.IsolatedAsyncioTestCase):
                         with self.subTest("Testing metadata"):
                             self.assertTupleEqual(
                                 (
-                                    rzinfo.raw_entry.filename,
+                                    rzinfo.origin_entry.filename,
                                     rzinfo.compress_size,
                                     rzinfo.file_size,
                                     rzinfo.header_offset,

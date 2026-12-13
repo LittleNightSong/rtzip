@@ -4,19 +4,23 @@
 为入口的异步 API：初始化时一次性读取 EOCD 和中央目录，之后可以同步查询
 元数据，异步读取指定条目的内容。文件内容不会被缓存。
 """
-
 from fnmatch import fnmatch
 from typing import Callable, Generator
 
-from . import structs as _structs
+from rtzip.zipcore import (
+    UnsupportedAlgorithmError,
+    BadZipError,
+    EOCD,
+    Zip64EOCD,
+    CDEntry,
+    LocalFileHeader,
+)
 from .algorithm_register import is_algorithm_handler_available, get_algorithm_handler
 from .context import Context
-from .errors import UnsupportedAlgorithmError, BadZipError
 from .fileinfo import FileInfo
 from .lowlevel_remotezip import LowLevelRemoteZip
 from .path_methods import normpath
 from .protocols import DataSource, BinaryStream
-from .structs import CDEntry, LocalFileHeader
 
 
 async def _yield_single(v):
@@ -41,15 +45,17 @@ def check_header_and_entry(header: LocalFileHeader, entry: CDEntry, /):
     # 重点比对：文件名、各种大小、校验值
 
     cond = (
-            header.filename == entry.filename
-            and header.compress_size == entry.compress_size
-            and header.file_size == entry.original_size
-            and header.crc32 == entry.crc32
-            and header.algorithm == entry.algorithm
+        header.filename == entry.filename
+        and header.compress_size == entry.compress_size
+        and header.file_size == entry.original_size
+        and header.crc32 == entry.crc32
+        and header.algorithm == entry.algorithm
     )
 
     if not cond:
-        raise BadZipError('Validating local file header with central directory entry failed.')
+        raise BadZipError(
+            'Validating local file header with central directory entry failed.',
+        )
 
 
 def match_handler_for(entry: CDEntry, header: LocalFileHeader, ctx: Context):
@@ -72,9 +78,9 @@ def match_handler_for(entry: CDEntry, header: LocalFileHeader, ctx: Context):
         :param stream: 原始（可能已加密）的字节流。
         :return: 解压后的字节流。
         """
-        if entry.is_encrypted and entry.algorithm != 99:
+        if entry.is_encrypted() and entry.algorithm != 99:
             # Zip Crypto
-            from .zipcrypto_support import zipcrypto_wrapper
+            from rtzip.zipcore.zipcrypto_support import zipcrypto_wrapper
             wrapper = zipcrypto_wrapper(stream, header.crc32, ctx.pwd)
             return get_algorithm_handler(entry.algorithm)(wrapper, entry, header, ctx)
 
@@ -104,17 +110,14 @@ class RemoteZip:
     """
     __slots__ = (
         'context', '_low', '_namelist', '_mapping',
-        '_entries', '_raw_cd', '_raw_eocd'
+        '_entries', '_raw_cd', '_raw_eocd',
     )
 
-    structs = _structs
-    """暴露 :mod:`rtzip.structs` 模块，便于访问结构类型和枚举。"""
-
     def __init__(
-            self,
-            source: DataSource,
-            context: Context | None = None,
-            lowlevel: LowLevelRemoteZip | None = None,
+        self,
+        source: DataSource,
+        context: Context | None = None,
+        lowlevel: LowLevelRemoteZip | None = None,
     ):
         """创建访问器，但不会读取任何数据。
 
@@ -129,10 +132,10 @@ class RemoteZip:
         self._mapping: dict[bytes, FileInfo] | None = None
         self._entries: list[FileInfo] | None = None
         self._raw_cd: list[CDEntry] | None = None
-        self._raw_eocd: _structs.EOCD | _structs.Zip64EOCD | None = None
+        self._raw_eocd: EOCD | Zip64EOCD | None = None
 
     @property
-    def eocd(self) -> _structs.EOCD | _structs.Zip64EOCD:
+    def eocd(self) -> EOCD | Zip64EOCD:
         """已读取的 EOCD 或 ZIP64 EOCD。
 
         :raises ValueError: 尚未调用 :meth:`init`。
@@ -160,7 +163,9 @@ class RemoteZip:
         """
         if self._entries is None:
             if self._raw_cd is None:
-                raise ValueError("Central directory not fetched yet; call `init()` first.")
+                raise ValueError(
+                    "Central directory not fetched yet; call `init()` first.",
+                )
 
             self._entries = [
                 FileInfo.from_entry(e)
@@ -208,7 +213,9 @@ class RemoteZip:
         :raises ValueError: 尚未调用 :meth:`init`。
         """
         if self._raw_cd is None:
-            raise ValueError("Central directory is not fetched. Please call `init()` first")
+            raise ValueError(
+                "Central directory is not fetched. Please call `init()` first",
+            )
 
         return sum(
             i.file_size for i in self.infolist
@@ -228,7 +235,7 @@ class RemoteZip:
             retry_factor=ctx.eocd_scan_retry_factor,
         )
         self._raw_cd = await self._low.list_central_directory_in(
-            eocd.cd_offset, eocd.cd_size
+            eocd.cd_offset, eocd.cd_size,
         )
         await self.setup_source()
 
@@ -268,7 +275,11 @@ class RemoteZip:
         await self.init()
         return self
 
-    async def stream(self, filename: bytes, context: Context | None = None) -> BinaryStream:
+    async def stream(
+        self,
+        filename: bytes,
+        context: Context | None = None,
+    ) -> BinaryStream:
         """流式读取并解压一个文件。
 
         不会把完整文件加载进内存；每个分块由数据源和解压器决定大小。
@@ -281,7 +292,7 @@ class RemoteZip:
 
         ctx = (self.context | context) if context else self.context
         info = self.info(filename)
-        entry = info.raw_entry
+        entry = info.origin_entry
         header, data_after = await self._low.parse_header_at(info.header_offset)
         header.fix_data_descriptor(entry)
 
@@ -292,7 +303,10 @@ class RemoteZip:
             raw_stream = _yield_single(data_after[:header.compress_size])
 
         else:
-            start, length = info.header_offset + header.total_size, header.compress_size
+            start, length = (
+                info.header_offset + header.struct_size,
+                header.compress_size,
+            )
             raw_stream = self._low.source.read_range_stream(start, length)
 
         if max_size := ctx.read_size_max:
@@ -301,18 +315,30 @@ class RemoteZip:
 
         elif max_overflow := ctx.read_size_max_overflow:
             from .safety_wrappers import guard_overflow_size
-            raw_stream = guard_overflow_size(raw_stream, header.compress_size, max_overflow)
+            raw_stream = guard_overflow_size(
+                raw_stream,
+                header.compress_size,
+                max_overflow,
+            )
 
         elif max_overflow_percent := ctx.read_size_max_overflow_percent:
             from .safety_wrappers import guard_overflow_size_percent
-            raw_stream = guard_overflow_size_percent(raw_stream, header.compress_size, max_overflow_percent)
+            raw_stream = guard_overflow_size_percent(
+                raw_stream,
+                header.compress_size,
+                max_overflow_percent,
+            )
 
         handler = match_handler_for(entry, header, ctx)
 
         async for i in handler(raw_stream):
             yield i
 
-    async def read(self, filename: bytes, context: Context | None = None) -> bytearray | memoryview | bytes:
+    async def read(
+        self,
+        filename: bytes,
+        context: Context | None = None,
+    ) -> bytearray | memoryview | bytes:
         """把文件完整读取并解压到内存。
 
         不自动校验 CRC
@@ -379,9 +405,9 @@ class RemoteZip:
             i
             for i in self.infolist
             if (
-                i.filename.startswith(path)
-                and i.filename != path
-                and i.filename.removesuffix(b'/').count(b'/') == count
+                    i.filename.startswith(path)
+                    and i.filename != path
+                    and i.filename.removesuffix(b'/').count(b'/') == count
             )
         ]
 
@@ -443,22 +469,25 @@ class RemoteZip:
     def predicted_content_range(self, filename: bytes) -> tuple[int, int]:
         """根据中央目录字段预测文件内容的区间。
 
-        使用 :attr:`CDEntry.predicted_lfh_size` 计算头部长度，不读取本地
+        使用 :meth:`CDEntry.predict_header_size` 计算头部长度，不读取本地
         文件头；当本地文件头的扩展字段与中央目录不一致时，结果可能不准确。
         需要精确区间时请使用异步的 :meth:`content_range`。
 
         :param filename: 文件名。
         :return: ``(起始偏移量, 长度)``。
         """
-        entry = self.info(filename).raw_entry
-        if entry is None:
-            raise ValueError(f"Bad entry object for {filename!r}")
+        entry = self.info(filename).origin_entry
 
-        start = entry.local_header_offset + entry.predicted_lfh_size  # Signature(4) + Header(26)
+        start = entry.local_header_offset + entry.predict_header_size()
+        # Signature(4) + Header(26)
         length = entry.compress_size
         return start, length
 
-    async def content_range(self, filename: bytes, context: Context | None = None) -> tuple[int, int]:
+    async def content_range(
+        self,
+        filename: bytes,
+        context: Context | None = None,
+    ) -> tuple[int, int]:
         """读取本地文件头并返回精确的文件内容区间。
 
         :param filename: 文件名。
@@ -473,11 +502,15 @@ class RemoteZip:
         header = await self.header(filename)
 
         if context.read_validate_header_and_entry:
-            check_header_and_entry(header, info.raw_entry)
+            check_header_and_entry(header, info.origin_entry)
 
-        return info.header_offset + header.total_size, info.compress_size
+        return info.header_offset + header.struct_size, info.compress_size
 
-    async def range_and_algorithm(self, filename: bytes, context: Context | None = None) -> tuple[int, int, int]:
+    async def range_and_algorithm(
+        self,
+        filename: bytes,
+        context: Context | None = None,
+    ) -> tuple[int, int, int]:
         """返回文件内容区间和压缩算法编号。
 
         该实现会读取本地文件头，但不会使用 ``context``，也不会执行头部与
@@ -490,12 +523,15 @@ class RemoteZip:
         info = self.info(filename)
         header = await self.header(filename)
 
-        return info.header_offset + header.total_size, info.compress_size, header.algorithm
+        return (
+            info.header_offset + header.struct_size, info.compress_size,
+            header.algorithm,
+        )
 
     async def range_and_handler(
-            self,
-            filename: bytes,
-            context: Context | None = None
+        self,
+        filename: bytes,
+        context: Context | None = None,
     ) -> \
             tuple[int, int, Callable[[BinaryStream], BinaryStream]]:
         """返回文件内容区间以及对应的解密/解压处理函数。
@@ -518,11 +554,11 @@ class RemoteZip:
         header, _ = await self._low.parse_header_at(info.header_offset)
 
         if ctx.read_validate_header_and_entry:
-            check_header_and_entry(header, info.raw_entry)
+            check_header_and_entry(header, info.origin_entry)
 
-        handler = match_handler_for(entry=info.raw_entry, header=header, ctx=ctx)
+        handler = match_handler_for(entry=info.origin_entry, header=header, ctx=ctx)
 
-        return info.header_offset + header.total_size, header.compress_size, handler
+        return info.header_offset + header.struct_size, header.compress_size, handler
 
     async def header(self, filename: bytes) -> LocalFileHeader:
         """读取并解析指定文件的本地文件头。
@@ -533,8 +569,10 @@ class RemoteZip:
         header, _ = await self._low.parse_header_at(self.info(filename).header_offset)
         return header
 
-    async def read_text(self, filename: bytes, encoding='utf-8', errors='strict',
-                        context: Context | None = None) -> str:
+    async def read_text(
+        self, filename: bytes, encoding='utf-8', errors='strict',
+        context: Context | None = None,
+    ) -> str:
         """读取文本文件并解码。
 
         底层先调用 :meth:`read` 读取完整字节内容，再按指定编码解码。

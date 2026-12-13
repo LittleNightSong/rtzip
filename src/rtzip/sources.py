@@ -4,7 +4,7 @@
 测试和脚本。它使用阻塞式文件 I/O，不依赖任何第三方库。
 """
 
-from .errors import NotEnoughDataError
+from rtzip.zipcore import NotEnoughDataError
 from . import DataSource
 import os
 

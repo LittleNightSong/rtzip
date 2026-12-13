@@ -1,6 +1,6 @@
 """可选的 WinZip AES 解密后端。
 
-这些模块把第三方密码学库适配成 :mod:`rtzip.aes256_support` 需要的
+这些模块把第三方密码学库适配成 :mod:`rtzip.zipcore.aes256_support` 需要的
 ``PBKDF2-HMAC-SHA1`` 函数和 AES-CTR 解密器。使用前需要导入对应模块并调用
 其 ``install()``：
 

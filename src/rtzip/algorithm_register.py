@@ -7,8 +7,7 @@
 from typing import AsyncGenerator, Protocol, runtime_checkable
 
 from .context import Context
-from .errors import UnsupportedAlgorithmError
-from .structs import CDEntry, LocalFileHeader
+from .zipcore import CDEntry, LocalFileHeader, UnsupportedAlgorithmError
 
 type IndexAcceptedTypes = bytes | bytearray | memoryview
 """处理器输入/输出流中允许出现的二进制类型。"""

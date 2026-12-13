@@ -15,7 +15,7 @@
 
 import sys
 
-from . import BadZipError
+from .zipcore import BadZipError
 from .algorithm_register import algorithm_handler
 from .stream_io import StreamIO
 

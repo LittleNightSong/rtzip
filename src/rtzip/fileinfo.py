@@ -1,7 +1,8 @@
 import dataclasses
 import datetime
 
-from .structs import CDEntry, OSExternalAttrs
+from rtzip.zipcore.ext_external_attr import OSExternalAttrs
+from rtzip.zipcore import CDEntry
 from .path_methods import normpath as _normpath
 
 
@@ -28,7 +29,7 @@ class FileInfo:
     :ivar extract_version: 解压所需的最低 ZIP 版本。
     :ivar header_offset: 本地文件头偏移量。
     :ivar flags: 通用目的标志位。
-    :ivar raw_entry: 对应的原始中央目录条目。
+    :ivar origin_entry: 对应的原始中央目录条目。
     """
 
     filename: bytes
@@ -53,7 +54,7 @@ class FileInfo:
 
     flags: int
 
-    raw_entry: CDEntry
+    origin_entry: CDEntry
 
     @property
     def extra_fields(self):
@@ -61,16 +62,10 @@ class FileInfo:
 
         :return: 扩展字段字典；首次访问后会缓存在对象上。
         """
-        return self.raw_entry.extra_fields
+        return self.origin_entry.get_extra_fields()
 
-    @property
-    def is_dir(self):
-        """文件名是否以 ``/`` 结尾，表示目录条目。"""
-        return self.filename.endswith(b'/')
-
-    @property
-    def os_external_attrs(self) -> OSExternalAttrs:
-        return self.raw_entry.os_external_attrs
+    def parse_external_attrs(self) -> OSExternalAttrs:
+        return self.origin_entry.get_external_attrs()
 
     @property
     def real_algorithm(self) -> int:
@@ -93,7 +88,7 @@ class FileInfo:
         :return: 新的 :class:`FileInfo` 实例。
         """
         filename = _normpath(
-            e.filename, is_dir=e.is_folder
+            e.filename, is_dir=e.is_folder()
         ) if normpath else e.filename
         return cls(
             filename=filename,
@@ -101,9 +96,9 @@ class FileInfo:
             compress_size=e.compress_size,
             algorithm=e.algorithm,
 
-            last_modified=e.last_modified_datetime,
+            last_modified=e.get_last_modified(),
 
-            volume=e.disk_id,
+            volume=e.volumn,
             crc=e.crc32,
 
             internal_attrs=e.internal_file_attrs,
@@ -111,13 +106,13 @@ class FileInfo:
 
             original_extra=e.raw_extra_fields,
 
-            create_system=e.create_system,
-            create_version=e.create_zip_ver,
+            create_system=e.get_create_system(),
+            create_version=e.get_create_zip_ver(),
             extract_version=e.extract_version,
 
             header_offset=e.local_header_offset,
 
             flags=e.flags,
 
-            raw_entry=e
+            origin_entry=e
         )

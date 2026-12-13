@@ -10,19 +10,21 @@
 * :class:`RemoteZip`：高层异步访问接口，以规范化路径为入口。
 * :class:`DataSource`：数据源协议。
 * :class:`Context`：读取上下文。
-* :class:`EOCD`、:class:`Zip64EOCD`、:class:`CDEntry`、
-  :class:`LocalFileHeader`：ZIP 结构对象。
+* :class:`rtzip.zipcore.struct_eocd.EOCD`、:class:`rtzip.zipcore.struct_eocd.Zip64EOCD`、:class:`rtzip.zipcore.struct_cdentry.CDEntry`、
+  :class:`rtzip.zipcore.struct_local_header.LocalFileHeader`：ZIP 结构对象。
 * 全部异常类型；以及 :func:`algorithm_handler`、
   :func:`get_algorithm_handler` 等算法注册工具。
 """
 
 from .algorithm_register import algorithm_handler, get_algorithm_handler
 from .context import Context
-from .errors import *
+from rtzip.zipcore.errors import *
 from .lowlevel_remotezip import LowLevelRemoteZip
 from .protocols import DataSource
 from .remotezip import RemoteZip
 from .sources import *
-from .structs import EOCD, Zip64EOCD, CDEntry, LocalFileHeader
+from .zipcore.struct_local_header import LocalFileHeader
+from .zipcore.struct_cdentry import CDEntry
+from .zipcore.struct_eocd import EOCD, Zip64EOCD
 
 from . import handlers

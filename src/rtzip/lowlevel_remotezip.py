@@ -5,11 +5,15 @@
 能力时请使用 :class:`rtzip.RemoteZip`，或通过其 ``lowlevel`` 属性访问本类。
 """
 
-from .const import *
-from .errors import BadZipError
+import struct
+
 from .protocols import DataSource
 from .stream_io import StreamIO
-from .structs import *
+from .zipcore import (
+    EOCD, Zip64EOCD, LocalFileHeader, EOCD_SIGNATURE,
+    ZIP64_EOCD_LOCATOR_SIGNATURE, ZIP64_EOCD_SIGNATURE, CDENTRY_SIGNATURE,
+    BadZipError, CDEntry, LFH_SIGNATURE,
+)
 
 
 class LowLevelRemoteZip:
@@ -18,6 +22,8 @@ class LowLevelRemoteZip:
     所有方法都直接访问 :attr:`source`，不缓存解析结果；重复调用会重复读取
     数据源。该类的实例通常由 :class:`rtzip.RemoteZip` 创建并持有。
     """
+
+    source: DataSource
 
     async def _read_range(self, offset, length):
         """从数据源读取精确区间。
@@ -61,7 +67,10 @@ class LowLevelRemoteZip:
         return eocd
 
     async def scan_eocd(
-            self, initial_chunk_size: int = 256, max_retry: int = -1, retry_factor: int | float = 1
+        self,
+        initial_chunk_size: int = 256,
+        max_retry: int = -1,
+        retry_factor: int | float = 1,
     ) -> EOCD | Zip64EOCD:
         """从文件尾部向前扫描 EOCD，并按需解析 ZIP64 结构。
 
@@ -98,7 +107,8 @@ class LowLevelRemoteZip:
             if signature_pos != -1:
                 eocd = EOCD.from_buffer(buffer, signature_pos + 4)
                 # return cnt
-                if eocd.total_entries == 0xFFFFFFFF or eocd.cd_offset == 0xFFFFFFFF or eocd.cd_size == 0xFFFFFFFF:
+                if (eocd.total_entries == 0xFFFFFFFF or eocd.cd_offset == 0xFFFFFFFF
+                        or eocd.cd_size == 0xFFFFFFFF):
                     # 处理 zip64 扩展
                     # 我们需要解析 Locator 并定位到 Zip64 EOCD 获取信息
                     # zip64 locator 在 eocd 前的 20 字节处
@@ -110,7 +120,7 @@ class LowLevelRemoteZip:
                         # print("--------------------Zero Padding")
                         data_before = await self._read_range(
                             offset - chunk_size - abs(zip64_locator_offset),
-                            abs(zip64_locator_offset)
+                            abs(zip64_locator_offset),
                         )
 
                         _ = bytearray(data_before)
@@ -120,7 +130,9 @@ class LowLevelRemoteZip:
 
                         zip64_locator_offset = 0
 
-                    if buffer[zip64_locator_offset: zip64_locator_offset + 4] != ZIP64_EOCD_LOCATOR_SIGNATURE:
+                    if buffer[
+                        zip64_locator_offset: zip64_locator_offset + 4
+                    ] != ZIP64_EOCD_LOCATOR_SIGNATURE:
                         raise BadZipError('Wrong zip64 EOCD locator signature')
 
                     zip64_eocd_disk_id, zip64_eocd_offset, zip64_total_disks = \
@@ -128,7 +140,9 @@ class LowLevelRemoteZip:
 
                     # print(zip64_eocd_disk_id, zip64_eocd_offset, zip64_total_disks)
 
-                    zip64_eocd_data = bytearray(await self._read_range(zip64_eocd_offset, 96))
+                    zip64_eocd_data = bytearray(
+                        await self._read_range(zip64_eocd_offset, 96),
+                    )
 
                     if zip64_eocd_data[:4] != ZIP64_EOCD_SIGNATURE:
                         raise BadZipError('Wrong zip64 EOCD signature')
@@ -143,10 +157,12 @@ class LowLevelRemoteZip:
                     # print(extra_offset, extra_end, buffer[extra_offset:extra_end])
 
                     if extra_end > len(zip64_eocd_data):
-                        zip64_eocd_data.extend(await self._read_range(
-                            zip64_eocd_offset + 64,
-                            extra_end - len(zip64_eocd_data)
-                        ))
+                        zip64_eocd_data.extend(
+                            await self._read_range(
+                                zip64_eocd_offset + 64,
+                                extra_end - len(zip64_eocd_data),
+                            ),
+                        )
 
                     zip64_eocd.fix_missing(zip64_eocd_data, extra_offset)
 
@@ -162,7 +178,12 @@ class LowLevelRemoteZip:
         else:
             raise RuntimeError(f"Failed to find a EOCD after {cnt} retries")
 
-    async def parse_central_directory_in(self, offset: int, size: int, fix_zip64: bool = True):
+    async def parse_central_directory_in(
+        self,
+        offset: int,
+        size: int,
+        fix_zip64: bool = True,
+    ):
         """流式解析指定区间内的中央目录条目。
 
         该异步生成器逐个产出 :class:`rtzip.CDEntry`。遇到正常结束（不足
@@ -186,8 +207,9 @@ class LowLevelRemoteZip:
 
                 entry = CDEntry.from_buffer(header_data)
 
-                data_after = await io.read_exactly(entry.filename_len + entry.extra_len + entry.comment_len)
-                assert len(data_after) == entry.extra_len + entry.comment_len + entry.filename_len
+                variant = entry.filename_len + entry.extra_len + entry.comment_len
+                data_after = await io.read_exactly(variant)
+                assert len(data_after) == variant
                 entry.fix_missing(data_after, 0)
 
                 if fix_zip64:
@@ -233,8 +255,8 @@ class LowLevelRemoteZip:
         header = LocalFileHeader.from_buffer(buffer, 4)
         # print("Dict", dir(header))
 
-        if header.total_size > 94:
-            _ = await self._read_range(offset + 94, header.total_size - 94)
+        if header.struct_size > 94:
+            _ = await self._read_range(offset + 94, header.struct_size - 94)
             buffer = bytes(buffer) + _
 
         header.fix_missing(buffer, 30)
@@ -243,4 +265,4 @@ class LowLevelRemoteZip:
             header.fix_zip64()
 
         # print(header)
-        return header, buffer[header.total_size:]  # 返回剩余的数据部分
+        return header, buffer[header.struct_size:]  # 返回剩余的数据部分

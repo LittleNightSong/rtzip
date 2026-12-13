@@ -1,7 +1,7 @@
 """传统 PKZIP（ZipCrypto）加密流的解密实现。
 
 ZipCrypto 使用三个 32 位密钥和 CRC32 表生成密钥流，安全性很弱，仅用于兼容
-旧 ZIP 文件。该模块不处理 WinZip AES；AES 支持见 :mod:`rtzip.aes256_support`。
+旧 ZIP 文件。该模块不处理 WinZip AES；AES 支持见 :mod:`rtzip.zipcore.aes256_support`。
 
 解密流程会先校验 12 字节加密头中的最后一个校验字节，随后按字节流式解密
 文件内容。ZIP 条目本身仍需要由对应的压缩算法处理器继续解压。
@@ -9,7 +9,7 @@ ZipCrypto 使用三个 32 位密钥和 CRC32 表生成密钥流，安全性很�
 
 from typing import AsyncGenerator, Any
 
-from .errors import WrongPasswordError
+from rtzip.zipcore.errors import WrongPasswordError
 
 _crc_table = None
 """惰性生成的 CRC32 查找表，供 ZipCrypto 密钥更新使用。"""

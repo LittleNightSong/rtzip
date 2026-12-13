@@ -21,10 +21,9 @@ import hmac
 import struct
 from typing import Protocol, runtime_checkable
 
-from .algorithm_register import algorithm_handler, is_algorithm_handler_available, get_algorithm_handler
-from .context import Context
-from .errors import UnsupportedAlgorithmError, WrongPasswordError, BadWinzipAESData, HMACError
-from .stream_io import StreamIO
+from rtzip.context import Context
+from rtzip.zipcore.errors import UnsupportedAlgorithmError, WrongPasswordError, BadWinzipAESData, HMACError
+from rtzip.stream_io import StreamIO
 
 AES_KEY_LEN_MAP = (None, 16, 24, 32)
 """AES 强度（1/2/3）对应的密钥长度（字节）。"""
@@ -380,6 +379,12 @@ def zip_aes_wrapper(raw_data, entry, header, ctx, /):
     :raises ValueError: 尚未注册 PBKDF2 或 AES 实现。
     :raises UnsupportedAlgorithmError: 内部压缩算法没有处理器。
     """
+    # 延迟导入，避免 `rtzip.algorithm_register` -> `rtzip.zipcore` 的循环导入
+    from rtzip.algorithm_register import (
+        get_algorithm_handler,
+        is_algorithm_handler_available,
+    )
+
     if ctx.pwd is None:
         raise WrongPasswordError(None)
 
@@ -390,7 +395,7 @@ def zip_aes_wrapper(raw_data, entry, header, ctx, /):
         'pbkdf2-hmac'
     ), "You didn't register a PBKDF2-HMAC function, please register it by `pbkdf2_hmac_implement` decorator first")
 
-    raw_aes_extra = header.extra_fields[0x9901]
+    raw_aes_extra = header.get_extra_fields()[0x9901]
     aes_extra = AESExtraData.unpack(raw_aes_extra)
 
     # 获取解密后的压缩格式
@@ -425,6 +430,12 @@ def install(
     :param aes_cipher: AES-CTR 解密器类。
     :param override: 是否覆盖已注册的算法 99 处理器。
     """
+    # 延迟导入，避免 `rtzip.algorithm_register` -> `rtzip.zipcore` 的循环导入
+    from rtzip.algorithm_register import (
+        algorithm_handler,
+        is_algorithm_handler_available,
+    )
+
     pbkdf2_hmac_implement(pbkdf2_hmac) if pbkdf2_hmac else None
     aes_cipher_implement(aes_cipher) if aes_cipher else None
     # algorithm_handler(0x0063)(zip_aes_wrapper) if not is_algorithm_handlier_available(0x0063) else None

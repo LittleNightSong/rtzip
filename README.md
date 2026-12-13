@@ -237,7 +237,7 @@ print(entry.extra_fields)
 - `extract_version`: 解压所需的最低 ZIP 版本
 - `header_offset`: 本地文件头偏移量
 - `flags`: 通用目的标志位
-- `raw_entry`: 对应的原始中央目录条目
+- `origin_entry`: 对应的原始中央目录条目
 
 ### 路径查询
 
@@ -388,28 +388,24 @@ cryptography_impl.install()
 可以只替换 PBKDF2 或 AES 解密器中的一个：
 
 ```python
-from rtzip.aes256_support import aes_cipher_implement, pbkdf2_hmac_implement
+from rtzip.zipcore.aes256_support import aes_cipher_implement, pbkdf2_hmac_implement
 
 
 @pbkdf2_hmac_implement
-def my_pbkdf2(pwd: bytes, length: int, salt: bytes, iterations: int) -> bytes:
-  ...
+def my_pbkdf2(pwd: bytes, length: int, salt: bytes, iterations: int) -> bytes: ...
 
 
 @aes_cipher_implement
 class MyAESCipher:
   @classmethod
-  def get_cipher(cls, enc_key: bytes):
-    ...
+  def get_cipher(cls, enc_key: bytes): ...
 
-  def update(self, encrypted_data: bytes) -> bytes:
-    ...
+  def update(self, encrypted_data: bytes) -> bytes: ...
 
-  def finalize(self) -> bytes:
-    ...
+  def finalize(self) -> bytes: ...
 
 
-from rtzip.aes256_support import install
+from rtzip.zipcore.aes256_support import install
 
 install()  # 注册算法 99 处理器；不会覆盖已有的 PBKDF2/AES 实现
 ```
@@ -510,28 +506,28 @@ header, data_after = await low.parse_header_at(entries[0].local_header_offset)
 
 ## 错误处理
 
-所有库内异常都继承自 `RtZipError`：
+所有库内异常都继承自 `ZipError`：
 
 | 异常                        | 含义                            |
 |-----------------------------|---------------------------------|
 | `UnsupportedAlgorithmError` | 压缩算法没有注册处理器          |
 | `WrongPasswordError`        | 缺少密码或密码错误              |
+| `UnsupportedStrongEncryptionError` | 使用了不支持的强加密特性 |
 | `BadZipError`               | ZIP 结构不合法或字段矛盾        |
 | `WinzipAESError`            | WinZip AES 错误基类             |
 | `BadWinzipAESData`          | AES 数据布局或长度不合法        |
 | `HMACError`                 | AES 数据 HMAC 校验失败          |
 | `NotEnoughDataError`        | 数据源返回的数据不足            |
-| `InvalidOffsetError`        | 偏移量/长度超出可用范围（保留） |
 
 ```python
-from rtzip import RtZipError, WrongPasswordError
+from rtzip import ZipError, WrongPasswordError
 
 try:
-    data = await rz.read(b"secret.txt")
+  data = await rz.read(b"secret.txt")
 except WrongPasswordError:
-    ...
-except RtZipError as exc:
-    print(type(exc).__name__, exc)
+  ...
+except ZipError as exc:
+  print(type(exc).__name__, exc)
 ```
 
 数据源自身抛出的异常（例如 HTTP 错误）不会被包装，调用方可以按自己的

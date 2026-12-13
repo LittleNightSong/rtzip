@@ -37,13 +37,12 @@ class CryptographyAESCipher:
     由于需要保证跨 ``update`` 调用的块边界和计数器连续性，该类会缓存不足
     16 字节的尾部数据，并在下一次调用时拼接后继续解密。
 
-    :ivar _d: 保留字段（当前实现未使用）。
     :ivar _enc_key: AES 密钥。
     :ivar _c: 下一个 16 字节块的计数器，从 1 开始。
     :ivar _b: 尚未凑满一个块的密文缓冲。
     """
 
-    __slots__ = ('_d', '_enc_key', '_initial_value', '_c', '_b')
+    __slots__ = ('_enc_key', '_initial_value', '_c', '_b')
 
     def __init__(self, enc_key):
         """保存密钥并初始化计数器/缓冲区。
@@ -121,5 +120,5 @@ def install():
         stacklevel=2
     )
 
-    from rtzip.aes256_support import install
+    from rtzip.zipcore.aes256_support import install
     install(pbkdf2_hmac_impl, CryptographyAESCipher)
