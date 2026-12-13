@@ -129,8 +129,8 @@ class RemoteZip:
         self._low = lowlevel or LowLevelRemoteZip(source)
         self.context: Context = context or Context()
 
-        self._namelist: list[bytes] | None = None
-        self._mapping: dict[bytes, FileInfo] | None = None
+        self._namelist: list[str] | None = None
+        self._mapping: dict[str, FileInfo] | None = None
         self._entries: list[FileInfo] | None = None
         self._raw_cd: list[CDEntry] | None = None
         self._raw_eocd: EOCD | Zip64EOCD | None = None
@@ -176,7 +176,7 @@ class RemoteZip:
         return self._entries  # type: ignore
 
     @property
-    def namelist(self) -> list[bytes]:
+    def namelist(self) -> list[str]:
         """所有文件的规范化文件名列表。
 
         :return: 文件名列表，顺序与中央目录一致。
@@ -187,7 +187,7 @@ class RemoteZip:
         return self._namelist  # type: ignore
 
     @property
-    def infomapping(self) -> dict[bytes, FileInfo]:
+    def infomapping(self) -> dict[str, FileInfo]:
         """规范化文件名到 :class:`rtzip.fileinfo.FileInfo` 的映射。
 
         如果 ZIP 中存在规范化后同名的条目，后出现的条目会覆盖先出现的。
@@ -278,7 +278,7 @@ class RemoteZip:
 
     async def stream(
         self,
-        filename: bytes,
+        filename: str,
         context: Context | None = None,
     ) -> BinaryStream:
         """流式读取并解压一个文件。
@@ -337,7 +337,7 @@ class RemoteZip:
 
     async def read(
         self,
-        filename: bytes,
+        filename: str,
         context: Context | None = None,
     ) -> bytearray | memoryview | bytes:
         """把文件完整读取并解压到内存。
@@ -356,7 +356,7 @@ class RemoteZip:
 
         return buf
 
-    def listdir(self, path: bytes) -> list[bytes]:
+    def listdir(self, path: str) -> list[str]:
         """列出以指定目录为前缀的所有条目的文件名。
 
         :param path: 目录路径（会自动规范化为以 ``/`` 结尾）。
@@ -367,23 +367,23 @@ class RemoteZip:
         if not path:
             return [
                 i
-                for i in map(lambda x: x.removesuffix(b'/'), self.namelist)
-                if i.count(b'/') == 0
+                for i in map(lambda x: x.removesuffix('/'), self.namelist)
+                if i.count('/') == 0
             ]
 
-        count = path.count(b'/')  # 中间的 n 个 / 加上尾部的一个 /
+        count = path.count('/')  # 中间的 n 个 / 加上尾部的一个 /
         lp = len(path)
         return [
             i[lp:]  # 移除目录前缀
-            for i in map(lambda x: x.removesuffix(b'/'), self.namelist)
+            for i in map(lambda x: x.removesuffix('/'), self.namelist)
             if (
                     i.startswith(path)  # 处于这个目录下（不处理 .. 相对路径）
                     and i != path  # 防止目录本身被包含
-                    and i.count(b'/') == count  # 检查目录层级一致
+                    and i.count('/') == count  # 检查目录层级一致
             )
         ]
 
-    def listdir_info(self, path: bytes) -> list[FileInfo]:
+    def listdir_info(self, path: str) -> list[FileInfo]:
         """列出以指定目录为前缀的所有 :class:`rtzip.fileinfo.FileInfo`。
 
         与 :meth:`listdir` 一样是前缀匹配，结果包含子目录内容。
@@ -397,10 +397,10 @@ class RemoteZip:
             return [
                 i
                 for i in self.infolist
-                if i.filename.count(b'/') < 2
+                if i.filename.count('/') < 2
             ]
 
-        count = path.count(b'/')
+        count = path.count('/')
 
         return [
             i
@@ -408,11 +408,11 @@ class RemoteZip:
             if (
                     i.filename.startswith(path)
                     and i.filename != path
-                    and i.filename.removesuffix(b'/').count(b'/') == count
+                    and i.filename.removesuffix('/').count('/') == count
             )
         ]
 
-    def exists(self, path: bytes) -> bool:
+    def exists(self, path: str) -> bool:
         """判断一个文件或显式目录条目是否存在。
 
         该判断只查中央目录中的精确条目，不会根据“存在子文件”推断目录存在。
@@ -422,7 +422,7 @@ class RemoteZip:
         """
         return normpath(path) in self.infomapping
 
-    def is_dir(self, path: bytes) -> bool:
+    def is_dir(self, path: str) -> bool:
         """判断路径是否对应一个显式目录条目。
 
         目录条目通常以 ``/`` 结尾；仅有子文件但没有独立目录条目的路径会
@@ -433,7 +433,7 @@ class RemoteZip:
         """
         return self.exists(normpath(path, is_dir=True))
 
-    def info(self, filename: bytes) -> FileInfo:
+    def info(self, filename: str) -> FileInfo:
         """获取指定文件的元数据。
 
         :param filename: 文件名（会自动规范化）。
@@ -443,7 +443,7 @@ class RemoteZip:
 
         return self.infomapping[normpath(filename)]
 
-    def original_size(self, filename: bytes) -> int:
+    def original_size(self, filename: str) -> int:
         """获取文件解压后大小。
 
         :param filename: 文件名。
@@ -451,7 +451,7 @@ class RemoteZip:
         """
         return self.info(filename).file_size
 
-    def compressed_size(self, filename: bytes) -> int:
+    def compressed_size(self, filename: str) -> int:
         """获取文件压缩后大小。
 
         :param filename: 文件名。
@@ -459,7 +459,7 @@ class RemoteZip:
         """
         return self.info(filename).compress_size
 
-    def header_offset(self, filename: bytes) -> int:
+    def header_offset(self, filename: str) -> int:
         """获取本地文件头的起始偏移量。
 
         :param filename: 文件名。
@@ -467,7 +467,7 @@ class RemoteZip:
         """
         return self.info(filename).header_offset
 
-    def predicted_content_range(self, filename: bytes) -> tuple[int, int]:
+    def predicted_content_range(self, filename: str) -> tuple[int, int]:
         """根据中央目录字段预测文件内容的区间。
 
         使用 :meth:`CDEntry.predict_header_size` 计算头部长度，不读取本地
@@ -486,7 +486,7 @@ class RemoteZip:
 
     async def content_range(
         self,
-        filename: bytes,
+        filename: str,
         context: Context | None = None,
     ) -> tuple[int, int]:
         """读取本地文件头并返回精确的文件内容区间。
@@ -509,7 +509,7 @@ class RemoteZip:
 
     async def range_and_algorithm(
         self,
-        filename: bytes,
+        filename: str,
         context: Context | None = None,
     ) -> tuple[int, int, int]:
         """返回文件内容区间和压缩算法编号。
@@ -531,7 +531,7 @@ class RemoteZip:
 
     async def range_and_handler(
         self,
-        filename: bytes,
+        filename: str,
         context: Context | None = None,
     ) -> \
             tuple[int, int, Callable[[BinaryStream], BinaryStream]]:
@@ -561,7 +561,7 @@ class RemoteZip:
 
         return info.header_offset + header.struct_size, header.compress_size, handler
 
-    async def header(self, filename: bytes) -> LocalFileHeader:
+    async def header(self, filename: str) -> LocalFileHeader:
         """读取并解析指定文件的本地文件头。
 
         :param filename: 文件名。
@@ -571,7 +571,7 @@ class RemoteZip:
         return header
 
     async def read_text(
-        self, filename: bytes, encoding='utf-8', errors='strict',
+        self, filename: str, encoding='utf-8', errors='strict',
         context: Context | None = None,
     ) -> str:
         """读取文本文件并解码。
@@ -587,23 +587,23 @@ class RemoteZip:
         data = await self.read(filename, context)
         return codecs.decode(data, encoding, errors)
 
-    def rglob(self, pattern: bytes) -> Generator[bytes, None, None]:
+    def rglob(self, pattern: str) -> Generator[str, None, None]:
         """按 ``fnmatch`` 模式匹配规范化文件名。
 
         模式会与完整路径匹配，``*`` 也可以跨过 ``/``；它不会像文件系统的
         ``rglob`` 那样按目录层级解释模式。
 
-        :param pattern: ``fnmatch`` 模式（``bytes``）。
+        :param pattern: ``fnmatch`` 模式（``str``）。
         :return: 匹配的条目名生成器。
         """
         for file in self.namelist:
             if fnmatch(file, pattern):
                 yield file
 
-    def rglob_info(self, pattern: bytes) -> Generator[FileInfo, None, None]:
+    def rglob_info(self, pattern: str) -> Generator[FileInfo, None, None]:
         """按 ``fnmatch`` 模式匹配并返回 :class:`rtzip.fileinfo.FileInfo`。
 
-        :param pattern: ``fnmatch`` 模式（``bytes``）。
+        :param pattern: ``fnmatch`` 模式（``str``）。
         :return: 匹配到的 :class:`rtzip.fileinfo.FileInfo` 生成器。
         """
         for filename, cd in self.infomapping.items():

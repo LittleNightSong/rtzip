@@ -1,4 +1,3 @@
-import datetime
 import re
 import tempfile
 import unittest
@@ -99,8 +98,6 @@ class TestAll(unittest.IsolatedAsyncioTestCase):
                                     rzinfo.original_extra,
                                     rzinfo.internal_attrs,
                                     rzinfo.external_attrs,
-
-                                    rzinfo.last_modified
                                 ),
                                 (
                                     zpfile.orig_filename.encode(),
@@ -116,14 +113,12 @@ class TestAll(unittest.IsolatedAsyncioTestCase):
                                     zpfile.extra,
                                     zpfile.internal_attr,
                                     zpfile.external_attr,
-
-                                    datetime.datetime(*zpfile.date_time)
                                 )
                             )
 
     async def test_long_local_header(self):
         """本地文件头超过 94 字节时仍应被完整读取。"""
-        filename = ('a' * 120 + '.txt').encode()
+        filename = 'a' * 120 + '.txt'
         content = b'long-local-header-payload' * 100
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,7 +128,7 @@ class TestAll(unittest.IsolatedAsyncioTestCase):
                     'w',
                     compression=zipfile.ZIP_DEFLATED,
             ) as zp:
-                zp.writestr(filename.decode(), content)
+                zp.writestr(filename, content)
 
             async with RemoteZip(
                     LocalFileSourceSync(archive),

@@ -138,13 +138,13 @@ async def main():
 
     # zipfile = samples / 'random.bin.zip'
     zipfile = samples / 'zero.bin-zip-norm-deflate.zip'
-    file = b"/zero.bin"
+    file = "/zero.bin"
     original_file = samples / 'zero.bin'
 
     source = LocalFileSourceSync(zipfile)
     rz = await RemoteZip.open(source, Context(pwd=pwd))
 
-    comparing_pyzipper(zipfile, file.decode()[1:], original_file, pwd)
+    comparing_pyzipper(zipfile, file[1:], original_file, pwd)
 
     print("Rtzip")
     await compare_file(rz, file, original_file)

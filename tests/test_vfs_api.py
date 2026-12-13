@@ -20,11 +20,11 @@ class TestVFSApi(unittest.IsolatedAsyncioTestCase):
 
         with zipfile.ZipFile(archive) as zp:
             entries = [
-                (info.filename.encode(), zp.read(info))
+                (info.filename, zp.read(info))
                 for info in zp.infolist()
                 if not info.is_dir()
             ]
-            expected_names = sorted(i.filename.encode() for i in zp.infolist())
+            expected_names = sorted(i.filename for i in zp.infolist())
 
         for chunk_size in CHUNK_SIZES:
             with self.subTest(chunk_size=chunk_size):
@@ -47,34 +47,34 @@ class TestVFSApi(unittest.IsolatedAsyncioTestCase):
         rz = self.rz
 
         self.assertListEqual(
-            list(sorted(rz.listdir(b'/'))),
+            list(sorted(rz.listdir('/'))),
             list(sorted([
-                b'dir1',
-                b'1.bin',
-                b'2.bin',
-                b'3.bin',
-                b'4.bin',
+                'dir1',
+                '1.bin',
+                '2.bin',
+                '3.bin',
+                '4.bin',
             ]))
         )
 
         self.assertListEqual(
-            list(sorted(rz.listdir(b'/dir1'))),
+            list(sorted(rz.listdir('/dir1'))),
             list(sorted([
-                b'subdir',
-                b'1.bin',
-                b'2.bin',
-                b'3.bin',
-                b'4.bin',
+                'subdir',
+                '1.bin',
+                '2.bin',
+                '3.bin',
+                '4.bin',
             ]))
         )
 
         self.assertListEqual(
-            list(sorted(rz.rglob(b'*.bin'))),
+            list(sorted(rz.rglob('*.bin'))),
             list(sorted(
                 [
-                    b'1.bin', b'2.bin', b'3.bin', b'4.bin',
-                    b'dir1/1.bin', b'dir1/2.bin', b'dir1/3.bin', b'dir1/4.bin',
-                    b'dir1/subdir/file.bin'
+                    '1.bin', '2.bin', '3.bin', '4.bin',
+                    'dir1/1.bin', 'dir1/2.bin', 'dir1/3.bin', 'dir1/4.bin',
+                    'dir1/subdir/file.bin'
                 ]
             ))
         )

@@ -14,6 +14,8 @@ SDK 或本地文件系统，只要求调用方提供一个能按区间读取字�
 - **数据源解耦**：通过 `DataSource` 协议接入 HTTP、S3、数据库或本地文件。
 - **按需读取**：初始化只读取 EOCD 和中央目录；读取文件时只请求对应区间。
 - **ZIP / ZIP64**：支持普通 ZIP 和 ZIP64 的大小、偏移量扩展。
+- **文件名解码**：支持 EFS/UTF-8 标志与 Info-ZIP Unicode Path 扩展字段，
+  缺失时回退到 CP437。
 - **异步 API**：元数据查询为同步方法，网络读取和解压为异步接口。
 - **可扩展压缩算法**：内置 store、deflate、bzip2、LZMA，可选 PPMd 和 Zstd。
 - **加密条目**：支持传统 ZipCrypto 和 WinZip AES（AES 需要安装后端）。
@@ -63,14 +65,14 @@ async def main():
   # 元数据查询是同步的
   print(rz.namelist)
   print(rz.total_files)
-  print(rz.original_size(b"docs/readme.txt"))
+  print(rz.original_size("docs/readme.txt"))
 
   # 内容读取是异步的
-  data = await rz.read(b"docs/readme.txt")
+  data = await rz.read("docs/readme.txt")
   print(data.decode("utf-8"))
 
   # 流式读取，适合大文件
-  async for chunk in rz.stream(b"docs/readme.txt"):
+  async for chunk in rz.stream("docs/readme.txt"):
     print(len(chunk))
 
   await rz.close_source()
@@ -83,7 +85,7 @@ asyncio.run(main())
 
 ```python
 async with RemoteZip(LocalFileSourceSync("example.zip")) as rz:
-    text = await rz.read_text(b"docs/readme.txt")
+    text = await rz.read_text("docs/readme.txt")
 ```
 
 ### 使用远程数据源
@@ -209,9 +211,9 @@ async with RemoteZip(source) as rz:  # 进入时 init，退出时 close
 | 成员                      | 说明                                             |
 |---------------------------|--------------------------------------------------|
 | `rz.eocd`                 | `EOCD` 或 `Zip64EOCD`；未初始化时抛 `ValueError` |
-| `rz.namelist`             | 规范化文件名列表（属性，不是方法）               |
+| `rz.namelist`             | 规范化、解码后的文件名列表（属性，不是方法）     |
 | `rz.infolist`             | `FileInfo` 列表                                  |
-| `rz.infomapping`          | `bytes -> FileInfo` 映射                         |
+| `rz.infomapping`          | `str -> FileInfo` 映射                           |
 | `rz.total_files`          | 条目总数                                         |
 | `rz.compute_total_size()` | 所有条目解压后大小之和                           |
 | `rz.lowlevel`             | 底层 `LowLevelRemoteZip`                         |
@@ -220,9 +222,9 @@ async with RemoteZip(source) as rz:  # 进入时 init，退出时 close
 ```python
 print(rz.namelist)
 print(rz.infolist[0].filename)
-print(rz.infomapping[b"docs/readme.txt"])
+print(rz.infomapping["docs/readme.txt"])
 
-entry = rz.info(b"docs/readme.txt")
+entry = rz.info("docs/readme.txt")
 print(entry.file_size, entry.compress_size, entry.algorithm)
 print(entry.is_dir)
 print(entry.extra_fields)
@@ -230,11 +232,13 @@ print(entry.extra_fields)
 
 `FileInfo` 是冻结的数据类，各字段含义如下：
 
-- `filename`: 规范化之后的文件名
+- `filename`: 规范化、解码后的文件名（`str`）
 - `file_size`: 解压后的文件大小
 - `compress_size`: 压缩后大小
 - `algorithm`: 压缩算法编号
-- `last_modified`: 文件的最后修改日期，精确到 2s
+- `last_modified`: 文件的最后修改时间
+- `last_accessed`: 文件的最后访问时间；不可用时为 `None`
+- `creation_time`: 文件的创建时间；不可用时为 `None`
 - `volume`: 条目所在的分卷编号
 - `crc`: CRC 校验值
 - `internal_attrs`: 内部文件属性
@@ -245,25 +249,40 @@ print(entry.extra_fields)
 - `extract_version`: 解压所需的最低 ZIP 版本
 - `header_offset`: 本地文件头偏移量
 - `flags`: 通用目的标志位
+- `comment`: 解码后的条目注释；没有注释时为空字符串
+- `uid` / `gid`: Unix 文件所有者的用户/组 ID；不可用时为 `None`
 - `origin_entry`: 对应的原始中央目录条目
+
+此外还提供 `is_dir` 属性，以及 `extra_fields`（扩展字段字典）和
+`parse_external_attrs()`（按创建者主机系统解析外部属性）。
+
+文件名与时间的解析规则：
+
+- 文件名先看通用目的标志位 bit 11（EFS，UTF-8）；否则使用 CRC32 校验通过的
+  Info-ZIP Unicode Path 扩展字段（`0x7075`）；两者都没有时按 CP437 解码。
+- 修改时间依次尝试 NTFS 扩展字段（`0x000a`）、Info-ZIP 扩展时间戳
+  （`0x5455`）和中央目录中的 MS-DOS 时间；访问时间与创建时间没有 DOS
+  来源，缺失时为 `None`。
 
 ### 路径查询
 
 ```python
-rz.exists(b"docs/readme.txt")  # 精确存在性
-rz.is_dir(b"docs")  # 是否存在以 / 结尾的目录条目
-rz.listdir(b"docs")  # 前缀匹配，只返回子项的名称
-rz.listdir_info(b"docs")  # 同上，返回 FileInfo
+rz.exists("docs/readme.txt")  # 精确存在性
+rz.is_dir("docs")  # 是否存在以 / 结尾的目录条目
+rz.listdir("docs")  # 前缀匹配，只返回子项的名称
+rz.listdir_info("docs")  # 同上，返回 FileInfo
 
-for name in rz.rglob(b"*.py"):
+for name in rz.rglob("*.py"):
     print(name)
 
-for info in rz.rglob_info(b"docs/*"):
+for info in rz.rglob_info("docs/*"):
     print(info.filename)
 ```
 
 路径规则：
 
+- 条目名会先解码为 `str`（EFS/UTF-8 -> Unicode Path -> CP437），再参与
+  规范化和匹配。
 - 连续 `/` 会合并，开头的 `/` 会被移除；`/a//b` 与 `a/b` 等价。
 - 不解析 `.`、`..`，也不做 URL 解码或大小写转换。
 - `exists` 只查中央目录中的精确条目，不会因为存在子文件而推断父目录存在。
@@ -272,16 +291,16 @@ for info in rz.rglob_info(b"docs/*"):
 ### 内容读取
 
 ```python
-data: bytearray = await rz.read(b"docs/readme.txt")
-text: str = await rz.read_text(b"docs/readme.txt", encoding="utf-8")
+data: bytearray = await rz.read("docs/readme.txt")
+text: str = await rz.read_text("docs/readme.txt", encoding="utf-8")
 
-async for chunk in rz.stream(b"docs/readme.txt"):
+async for chunk in rz.stream("docs/readme.txt"):
     ...
 
-header = await rz.header(b"docs/readme.txt")
-start, length = await rz.content_range(b"docs/readme.txt")
-start, length, algorithm = await rz.range_and_algorithm(b"docs/readme.txt")
-start, length, handler = await rz.range_and_handler(b"docs/readme.txt")
+header = await rz.header("docs/readme.txt")
+start, length = await rz.content_range("docs/readme.txt")
+start, length, algorithm = await rz.range_and_algorithm("docs/readme.txt")
+start, length, handler = await rz.range_and_handler("docs/readme.txt")
 ```
 
 - `read` 会把完整内容加载进内存并返回 `bytearray`。
@@ -306,7 +325,7 @@ from rtzip import Context
 ctx = Context(pwd=b"password")
 rz = RemoteZip(source, ctx)
 
-data = await rz.read(b"secret.txt", Context(pwd=b"another-password"))
+data = await rz.read("secret.txt", Context(pwd=b"another-password"))
 ```
 
 当前可用的公开字段：
@@ -353,7 +372,7 @@ assert ctx.retries == 3
 
 ```python
 rz = RemoteZip(source, Context(pwd=b"password"))
-data = await rz.read(b"secret.txt")
+data = await rz.read("secret.txt")
 ```
 
 ZipCrypto 的安全性很弱，仅用于兼容旧文件；新文件建议使用 WinZip AES。
@@ -369,7 +388,7 @@ from rtzip.wzaes_backends import pycryptodome_impl
 pycryptodome_impl.install()
 
 async with RemoteZip(source, Context(pwd=b"password")) as rz:
-    data = await rz.read(b"secret.txt")
+    data = await rz.read("secret.txt")
 ```
 
 也可以使用 `tgcrypto-c-lectr`：
@@ -531,7 +550,7 @@ header, data_after = await low.parse_header_at(entries[0].local_header_offset)
 from rtzip import ZipError, WrongPasswordError
 
 try:
-  data = await rz.read(b"secret.txt")
+  data = await rz.read("secret.txt")
 except WrongPasswordError:
   ...
 except ZipError as exc:
@@ -553,7 +572,7 @@ except ZipError as exc:
   自动应用。
 - **分卷 ZIP**：结构字段会解析，但未实现跨分卷内容拼装，主要面向单文件 ZIP。
 - **不落盘**：本库不提供解包到文件系统的 API，因此不涉及路径穿越写入；但
-  条目名仍是不可信字节串，调用方自行落盘时需要做路径校验。
+  条目名是不可信输入，调用方自行落盘时需要做路径校验。
 - **ZipCrypto 不安全**：仅用于兼容旧格式，不应作为新数据的加密方案。
 - **Zstd 实验性**：仅在 Python 3.14+ 可用，尚未经过完整测试。
 

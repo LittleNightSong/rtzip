@@ -6,7 +6,7 @@ from typing import Self
 
 from .const import ZipFlags
 from .ext_external_attr import OSExternalAttrs, parse_external_attrs
-from .methods import msdos_datetime_to_datetime, parse_extra_fields
+from .methods import decode_filename, msdos_datetime_to_datetime, parse_extra_fields
 from .errors import UnsupportedStrongEncryptionError, NotEnoughDataError
 
 
@@ -64,6 +64,16 @@ class CDEntry:
     comment: bytes
 
     _extra_fields: dict[int, bytes] | None = dataclasses.field(default=None, repr=False)
+
+    def get_filename(self) -> str:
+        """解码后的文件名。
+
+        解码顺序为 UTF-8 标志位 -> Unicode Path 扩展字段 -> CP437，详见
+        :func:`rtzip.zipcore.methods.decode_filename`。
+
+        :return: 解码后的文件名。
+        """
+        return decode_filename(self.filename, self.flags, self.get_extra_fields())
 
     def get_last_modified(self) -> datetime.datetime:
         """把 MS-DOS 日期/时间字段转换为 ``datetime``。
@@ -134,7 +144,7 @@ class CDEntry:
         try:
             return self.get_external_attrs().is_folder
         except ValueError:
-            return self.filename.startswith(b'/')
+            return self.filename.endswith(b'/')
 
     def is_zip64(self):
         """是否需要 ZIP64 扩展才能获得完整大小信息。

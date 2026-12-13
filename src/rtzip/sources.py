@@ -85,6 +85,10 @@ class GenericIOSource(DataSource):
             self.fobj.seek(pos)
             return size
 
+    async def setup(self):
+        """数据源在构造时已经就绪，无需额外初始化。"""
+        return None
+
     async def close(self):
         """关闭底层文件对象。
 
@@ -157,6 +161,12 @@ class LocalFileSourceSync(DataSource):
         if len(data) < length:
             raise NotEnoughDataError(length, len(data))
         return data
+
+    async def read_range(self, offset, length, /) -> BinaryData:
+        """一次性读取最多 ``length`` 字节；到达文件末尾时返回更短的数据。"""
+        self._ensure_open()
+        self.fp.seek(offset)
+        return self.fp.read(length)
 
     async def get_total_size(self):
         """获取文件当前的总字节数。

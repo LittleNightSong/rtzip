@@ -43,17 +43,17 @@ time_delta_100ns = 116_444_736_000_000_000
 class NTFSTime:
     """NTFS 子字段 0x0001 中的三个时间。
 
-    :ivar mtime: 最后修改时间。
-    :ivar atime: 最后访问时间。
-    :ivar ctime: 创建时间。
+    :ivar mtime: 最后修改时间；未设置时为 ``None``。
+    :ivar atime: 最后访问时间；未设置时为 ``None``。
+    :ivar ctime: 创建时间；未设置时为 ``None``。
     """
 
     # 0x0001
     # Mtime, Atime, Ctime (8, 8, 8), from 1601-01-01 UTC, ( n/100ns )
 
-    mtime: datetime.datetime
-    atime: datetime.datetime
-    ctime: datetime.datetime
+    mtime: datetime.datetime | None
+    atime: datetime.datetime | None
+    ctime: datetime.datetime | None
 
     @classmethod
     def parse_from(cls, data: Buffer) -> 'NTFSTime':
@@ -65,18 +65,24 @@ class NTFSTime:
         mem = memoryview(data).cast('Q', (3,))
         mtime_100ns, atime_100ns, ctime_100ns = mem[0], mem[1], mem[2]
 
-        # 先减去 1601 到 1970 的偏移（单位为 100 纳秒），再换算为秒。
-        # 1 秒 = 10,000,000 个 100 纳秒。
-        mtime_s = (mtime_100ns - time_delta_100ns) / 10_000_000
-        atime_s = (atime_100ns - time_delta_100ns) / 10_000_000
-        ctime_s = (ctime_100ns - time_delta_100ns) / 10_000_000
+        def convert(value: int) -> datetime.datetime | None:
+            """把 1601 纪元的 100 纳秒数转换为本地时区的朴素时间。
 
-        # 与 :mod:`ext_timestamp_0x5455` 保持一致，返回本地时区的朴素时间。
-        mtime = datetime.datetime.fromtimestamp(mtime_s)
-        atime = datetime.datetime.fromtimestamp(atime_s)
-        ctime = datetime.datetime.fromtimestamp(ctime_s)
+            值为 0 表示该时间未设置（常见于只写修改时间的打包工具）。
+            """
+            if value == 0:
+                return None
 
-        return cls(mtime=mtime, atime=atime, ctime=ctime)
+            # 1 秒 = 10,000,000 个 100 纳秒。
+            return datetime.datetime.fromtimestamp(
+                (value - time_delta_100ns) / 10_000_000,
+            )
+
+        return cls(
+            mtime=convert(mtime_100ns),
+            atime=convert(atime_100ns),
+            ctime=convert(ctime_100ns),
+        )
 
 
 def parse_ntfs_extra(data: Buffer) -> list[NTFSTime]:

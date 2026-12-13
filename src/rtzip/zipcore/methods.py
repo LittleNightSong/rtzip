@@ -1,7 +1,63 @@
 import datetime
 import struct
+from collections.abc import Buffer, Mapping
+
+from .const import ZipFlags
+from .errors import ZipError
+from .ext_iz_unicode_path_0x7075 import UnicodePath
 
 EXTRA_FIELD_HEADER = struct.Struct("<HH")
+
+DEFAULT_FILENAME_ENCODING = 'cp437'
+"""没有 UTF-8 标志位和 Unicode Path 扩展字段时使用的文件名编码。
+
+ZIP 规范（APPNOTE）规定未设置 EFS（bit 11）的文件名使用 IBM Code Page 437。
+"""
+
+
+def decode_filename(
+        filename: Buffer,
+        flags: int,
+        extra_fields: Mapping[int, bytes] | None = None,
+) -> str:
+    """把 ZIP 条目中的原始文件名字节串解码为 ``str``。
+
+    解码顺序遵循 ZIP 规范：
+
+    1. 通用目的标志位 bit 11（EFS）置位时，文件名本身就是 UTF-8；
+    2. 否则若存在有效的 Info-ZIP Unicode Path 扩展字段（``0x7075``），
+       使用其中保存的 UTF-8 文件名（要求 CRC32 与原始文件名一致）；
+    3. 两者都不存在时，按 :data:`DEFAULT_FILENAME_ENCODING` 解码。
+
+    如果 UTF-8 或 Unicode Path 的内容无法解码，会回退到下一种方式，最终
+    总会回退到 :data:`DEFAULT_FILENAME_ENCODING`（CP437 可以映射任意字节）。
+
+    :param filename: ZIP 头中的原始文件名字节串。
+    :param flags: 条目的通用目的标志位。
+    :param extra_fields: 已解析的扩展字段字典；``None`` 表示没有扩展字段。
+    :return: 解码后的文件名。
+    """
+    raw = bytes(filename)
+
+    if flags & ZipFlags.language:
+        try:
+            return raw.decode('utf-8')
+        except UnicodeDecodeError:
+            pass
+
+    if extra_fields is not None and (data := extra_fields.get(0x7075)) is not None:
+        try:
+            field = UnicodePath.parse_from(data)
+        except ZipError:
+            field = None
+
+        if field is not None and field.is_valid_for(raw):
+            try:
+                return field.get_unicode_name()
+            except UnicodeDecodeError:
+                pass
+
+    return raw.decode(DEFAULT_FILENAME_ENCODING)
 
 
 def parse_extra_fields(buffer):

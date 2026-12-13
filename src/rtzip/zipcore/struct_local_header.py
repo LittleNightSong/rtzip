@@ -6,7 +6,7 @@ from typing import Self
 
 from .const import ZipFlags
 from .errors import BadZipError, NotEnoughDataError
-from .methods import msdos_datetime_to_datetime, parse_extra_fields
+from .methods import decode_filename, msdos_datetime_to_datetime, parse_extra_fields
 from .struct_cdentry import CDEntry
 
 
@@ -63,6 +63,16 @@ class LocalFileHeader:
 
     def get_extra_field(self, id: int):
         return self.get_extra_fields()[id]
+
+    def get_filename(self) -> str:
+        """解码后的文件名。
+
+        解码顺序为 UTF-8 标志位 -> Unicode Path 扩展字段 -> CP437，详见
+        :func:`rtzip.zipcore.methods.decode_filename`。
+
+        :return: 解码后的文件名。
+        """
+        return decode_filename(self.filename, self.flags, self.get_extra_fields())
 
     def get_last_modified(self) -> datetime.datetime:
         """文件的最后修改时间。
